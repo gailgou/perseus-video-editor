@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState, useCallback } from 'react';
 import { useProjectStore } from '../../stores/useProjectStore';
 import { useLanguage } from '../LanguageProvider';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -11,91 +11,232 @@ const formatTime = (seconds: number) => {
 };
 
 const Preview = () => {
-  const { activeClipId, clips, isPlaying, setIsPlaying, currentTime, setCurrentTime } = useProjectStore();
+  const { 
+    activeClipId, 
+    clips, 
+    isPlaying, 
+    setIsPlaying, 
+    currentTime, 
+    setCurrentTime,
+    globalCurrentTime,
+    setGlobalCurrentTime,
+    totalDuration,
+    getClipAtGlobalTime,
+    getClipPosition,
+    setActiveClip
+  } = useProjectStore();
+  
   const activeClip = clips.find((c) => c.id === activeClipId);
   const videoRef = useRef<HTMLVideoElement>(null);
   const isSeeking = useRef(false);
   const lastPathRef = useRef<string | null>(null);
   const { t } = useLanguage();
   
-  // Track the last time we pushed TO the store to avoid feedback loops
   const lastVideoTimeUpdate = useRef<number>(0);
+  const isClipSwitching = useRef(false);
+  const pendingPlay = useRef(false);
+  const [currentPreviewClipIndex, setCurrentPreviewClipIndex] = useState<number>(0);
+  const [hasVideo, setHasVideo] = useState(false);
 
-  // Sync Play/Pause
+  const getCurrentClip = useCallback(() => {
+    if (clips.length === 0) return null;
+    
+    const clipInfo = getClipAtGlobalTime(globalCurrentTime);
+    if (clipInfo) {
+      return clipInfo;
+    }
+    
+    if (activeClip) {
+      const index = clips.findIndex(c => c.id === activeClipId);
+      if (index >= 0) {
+        const position = getClipPosition(index);
+        if (position) {
+          return {
+            clip: activeClip,
+            index,
+            localTime: currentTime
+          };
+        }
+      }
+    }
+    
+    return null;
+  }, [clips, globalCurrentTime, activeClip, activeClipId, currentTime, getClipAtGlobalTime, getClipPosition]);
+
+  const playVideo = useCallback(() => {
+    if (videoRef.current) {
+      videoRef.current.play().catch((err) => {
+        console.warn('Play failed, will retry:', err);
+        pendingPlay.current = true;
+      });
+    }
+  }, []);
+
+  const switchToClip = useCallback((index: number, localTime: number = 0) => {
+    if (index < 0 || index >= clips.length) return;
+    
+    const clip = clips[index];
+    const position = getClipPosition(index);
+    
+    if (!position || !videoRef.current) return;
+    
+    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime);
+    
+    isClipSwitching.current = true;
+    setCurrentPreviewClipIndex(index);
+    
+    const needReload = clip.path !== lastPathRef.current;
+    const targetTime = clip.start + localTime;
+    
+    setActiveClip(clip.id);
+    
+    if (needReload) {
+      console.log('Loading new video source:', clip.path);
+      videoRef.current.src = convertFileSrc(clip.path);
+      videoRef.current.load();
+      lastPathRef.current = clip.path;
+    }
+    
+    const globalTime = position.start + localTime;
+    setGlobalCurrentTime(globalTime);
+    setCurrentTime(localTime);
+    lastVideoTimeUpdate.current = globalTime;
+    
+    if (needReload) {
+      pendingPlay.current = isPlaying;
+      const handler = () => {
+        if (videoRef.current) {
+          console.log('Video loaded, seeking to:', targetTime);
+          videoRef.current.currentTime = targetTime;
+          if (pendingPlay.current) {
+            playVideo();
+            pendingPlay.current = false;
+          }
+          videoRef.current.removeEventListener('loadedmetadata', handler);
+        }
+      };
+      videoRef.current.addEventListener('loadedmetadata', handler);
+    } else {
+      videoRef.current.currentTime = targetTime;
+      if (isPlaying) {
+        playVideo();
+      }
+    }
+    
+    setTimeout(() => {
+      isClipSwitching.current = false;
+    }, 200);
+  }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, isPlaying, playVideo]);
+
   useEffect(() => {
     if (videoRef.current) {
       if (isPlaying) {
-        videoRef.current.play().catch(console.error);
+        playVideo();
       } else {
         videoRef.current.pause();
       }
     }
-  }, [isPlaying]);
+  }, [isPlaying, playVideo]);
 
-  // Sync Seek (Store -> Video)
   useEffect(() => {
-    if (videoRef.current && activeClip && !isSeeking.current) {
-      // If the update came from the video (detected by matching last pushed time), ignore it
-      if (Math.abs(currentTime - lastVideoTimeUpdate.current) < 0.1) {
-        return;
-      }
+    if (!videoRef.current || clips.length === 0) return;
+    
+    const clipInfo = getCurrentClip();
+    if (!clipInfo) return;
+    
+    if (Math.abs(globalCurrentTime - lastVideoTimeUpdate.current) < 0.1) {
+      return;
+    }
 
-      const targetTime = activeClip.start + currentTime;
-      // Only seek if we are actually out of sync
+    const { clip, index, localTime } = clipInfo;
+    
+    if (clip.path !== lastPathRef.current) {
+      console.log('Global time changed, switching to clip:', index);
+      switchToClip(index, localTime);
+    } else {
+      const targetTime = clip.start + localTime;
       if (Math.abs(videoRef.current.currentTime - targetTime) > 0.2) {
+        console.log('Seeking to:', targetTime);
         videoRef.current.currentTime = targetTime;
       }
     }
-  }, [currentTime, activeClip]);
+  }, [globalCurrentTime, getCurrentClip, switchToClip, clips.length]);
 
   const handleTimeUpdate = () => {
-    if (videoRef.current && activeClip && !isSeeking.current) {
-      const videoTime = videoRef.current.currentTime;
-      
-      // Enforce bounds
-      if (videoTime < activeClip.start) {
-         videoRef.current.currentTime = activeClip.start;
-         return;
-      }
+    if (!videoRef.current || isSeeking.current || clips.length === 0) return;
+    
+    if (isClipSwitching.current) return;
 
-      if (videoTime >= activeClip.end) {
+    const clipInfo = getCurrentClip();
+    if (!clipInfo) {
+      console.log('No clip info at global time:', globalCurrentTime);
+      return;
+    }
+
+    const { clip, index } = clipInfo;
+    const videoTime = videoRef.current.currentTime;
+    
+    if (videoTime < clip.start - 0.01) {
+      console.log('Video time before clip start, seeking:', videoTime, clip.start);
+      videoRef.current.currentTime = clip.start;
+      return;
+    }
+
+    if (videoTime >= clip.end - 0.05) {
+      console.log('Clip ended, videoTime:', videoTime, 'clip.end:', clip.end);
+      const nextIndex = index + 1;
+      
+      if (nextIndex < clips.length) {
+        console.log('Switching to next clip:', nextIndex);
+        pendingPlay.current = true;
+        switchToClip(nextIndex, 0);
+      } else {
+        console.log('All clips ended, pausing');
         setIsPlaying(false);
-        videoRef.current.currentTime = activeClip.start; // Loop back to start of clip
-        setCurrentTime(0);
+        setGlobalCurrentTime(0);
         lastVideoTimeUpdate.current = 0;
-        return;
+        switchToClip(0, 0);
       }
+      return;
+    }
 
-      // Update store with relative time
-      const relativeTime = videoTime - activeClip.start;
+    const position = getClipPosition(index);
+    if (position) {
+      const localTime = videoTime - clip.start;
+      const newGlobalTime = position.start + localTime;
       
-      // Only update if changed significantly to reduce React overhead
-      if (Math.abs(currentTime - relativeTime) > 0.05) {
-        lastVideoTimeUpdate.current = relativeTime;
-        setCurrentTime(relativeTime);
+      if (Math.abs(globalCurrentTime - newGlobalTime) > 0.05) {
+        lastVideoTimeUpdate.current = newGlobalTime;
+        setGlobalCurrentTime(newGlobalTime);
+        setCurrentTime(localTime);
       }
     }
   };
 
-  // UI Handlers for Custom Controls
   const togglePlay = () => {
-    setIsPlaying(!isPlaying);
-  };
-
-  const handleLoadedMetadata = () => {
-    if (videoRef.current && activeClip) {
-       // Optional: Force a seek to start time if needed, though useEffect handles this
+    if (clips.length === 0) return;
+    
+    const clipInfo = getCurrentClip();
+    if (!isPlaying && clipInfo && videoRef.current) {
+      if (clipInfo.clip.path !== lastPathRef.current) {
+        switchToClip(clipInfo.index, clipInfo.localTime);
+      }
     }
+    setIsPlaying(!isPlaying);
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newTime = parseFloat(e.target.value);
-    setCurrentTime(newTime);
     
-    // Update video in real-time while dragging
-    if (videoRef.current && activeClip) {
-        videoRef.current.currentTime = activeClip.start + newTime;
-        lastVideoTimeUpdate.current = newTime;
+    setGlobalCurrentTime(newTime);
+    setCurrentTime(newTime);
+    lastVideoTimeUpdate.current = newTime;
+    
+    const clipInfo = getClipAtGlobalTime(newTime);
+    if (clipInfo && videoRef.current) {
+      const targetTime = clipInfo.clip.start + clipInfo.localTime;
+      videoRef.current.currentTime = targetTime;
+      setActiveClip(clipInfo.clip.id);
     }
   };
 
@@ -105,70 +246,102 @@ const Preview = () => {
 
   const handleSeekEnd = () => {
     isSeeking.current = false;
-    // Force sync video to new store time immediately
-    if (videoRef.current && activeClip) {
-        const targetTime = activeClip.start + currentTime;
-        videoRef.current.currentTime = targetTime;
-        lastVideoTimeUpdate.current = currentTime; // Prevent loop
+    const clipInfo = getClipAtGlobalTime(globalCurrentTime);
+    if (clipInfo && videoRef.current) {
+      videoRef.current.currentTime = clipInfo.clip.start + clipInfo.localTime;
+      lastVideoTimeUpdate.current = globalCurrentTime;
     }
   };
 
-
-  // Handle active clip changes
   useEffect(() => {
-    if (videoRef.current && activeClip) {
-      // Only reload if path changed
-      if (activeClip.path !== lastPathRef.current) {
-        videoRef.current.src = convertFileSrc(activeClip.path);
-        videoRef.current.load();
-        lastPathRef.current = activeClip.path;
-      }
-      
-      // Always reset state for new clip
-      setIsPlaying(false);
-      lastVideoTimeUpdate.current = 0;
-      
-      // Set initial position
-      requestAnimationFrame(() => {
-        if(videoRef.current) {
-            videoRef.current.currentTime = activeClip.start;
-        }
-      });
-      
-      setCurrentTime(0);
+    if (clips.length === 0) {
+      setHasVideo(false);
+      return;
     }
-  }, [activeClip?.id, activeClip?.path, activeClip?.start, setIsPlaying, setCurrentTime]);
+    
+    setHasVideo(true);
+    
+    const clipInfo = getCurrentClip();
+    if (clipInfo) {
+      if (clipInfo.clip.path !== lastPathRef.current) {
+        switchToClip(clipInfo.index, clipInfo.localTime);
+      }
+    } else {
+      switchToClip(0, 0);
+    }
+  }, [clips.length]);
 
-  if (!activeClip) {
+  useEffect(() => {
+    if (clips.length > 0 && activeClip && lastPathRef.current === null) {
+      const index = clips.findIndex(c => c.id === activeClipId);
+      if (index >= 0) {
+        switchToClip(index, 0);
+      }
+    }
+  }, [activeClipId, clips.length]);
+
+  const displayClip = getCurrentClip()?.clip || activeClip;
+
+  if (!displayClip || clips.length === 0) {
     return (
-      <div className="text-text-secondary flex flex-col items-center justify-center h-full">
-        <div className="mb-2">{t('preview.noClipSelected')}</div>
-        <div className="text-xs text-text-muted">{t('preview.selectClipHint')}</div>
+      <div className="w-full h-full flex flex-col bg-bg-primary relative">
+        <div className="flex-1 flex items-center justify-center bg-bg-primary relative overflow-hidden">
+          <div className="text-text-secondary flex flex-col items-center justify-center h-full">
+            <div className="mb-2">{t('preview.noClipSelected')}</div>
+            <div className="text-xs text-text-muted">{t('preview.selectClipHint')}</div>
+          </div>
+        </div>
+        <div className="h-12 bg-bg-elevated border-t border-border-primary flex items-center px-4 space-x-4">
+          <button 
+            onClick={togglePlay}
+            disabled={true}
+            className="text-text-primary hover:text-accent focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"></path></svg>
+          </button>
+          <div className="text-xs font-mono text-text-secondary w-20 text-center">0:00.0</div>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            value="0"
+            disabled={true}
+            className="flex-1 h-1 bg-bg-surface rounded-lg appearance-none cursor-pointer accent-accent hover:accent-accent-hover"
+          />
+          <div className="text-xs font-mono text-text-muted w-20 text-center">0:00.0</div>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="w-full h-full flex flex-col bg-bg-primary relative group">
-      {/* Video Area */}
       <div className="flex-1 flex items-center justify-center bg-bg-primary relative overflow-hidden">
         <video
           ref={videoRef}
-          src={convertFileSrc(activeClip.path)}
+          src={convertFileSrc(displayClip.path)}
           className="max-h-full max-w-full shadow-2xl"
           onTimeUpdate={handleTimeUpdate}
-          onLoadedMetadata={handleLoadedMetadata}
-          onEnded={() => setIsPlaying(false)}
+          onEnded={() => {
+            console.log('Video ended event');
+          }}
           onClick={togglePlay}
-          onError={(e) => console.error('Video Error:', e, activeClip.path)}
+          onError={(e) => console.error('Video Error:', e, displayClip.path)}
+          preload="auto"
+          muted={false}
         />
+        
+        {clips.length > 1 && (
+          <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-sm rounded px-2 py-1 text-xs text-white">
+            {t('preview.previewingProject')} {currentPreviewClipIndex + 1}/{clips.length}: {displayClip.name}
+          </div>
+        )}
       </div>
 
-      {/* Transport Controls */}
       <div className="h-12 bg-bg-elevated border-t border-border-primary flex items-center px-4 space-x-4">
         <button 
           onClick={togglePlay}
-          disabled={!activeClip}
+          disabled={!displayClip}
           className="text-text-primary hover:text-accent focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {isPlaying ? (
@@ -179,25 +352,24 @@ const Preview = () => {
         </button>
 
         <div className="text-xs font-mono text-text-secondary w-20 text-center">
-            {formatTime(currentTime)}
+            {formatTime(globalCurrentTime)}
         </div>
 
-        {/* Scrubber (Simple) */}
         <input
           type="range"
           min="0"
-          max={activeClip ? activeClip.duration : 100}
+          max={totalDuration || 100}
           step="0.01"
-          value={currentTime}
+          value={globalCurrentTime}
           onChange={handleSeek}
           onMouseDown={handleSeekStart}
           onMouseUp={handleSeekEnd}
-          disabled={!activeClip}
+          disabled={!displayClip}
           className="flex-1 h-1 bg-bg-surface rounded-lg appearance-none cursor-pointer accent-accent hover:accent-accent-hover"
         />
         
         <div className="text-xs font-mono text-text-muted w-20 text-center">
-            {activeClip ? formatTime(activeClip.duration) : "00:00.0"}
+            {formatTime(totalDuration)}
         </div>
       </div>
     </div>

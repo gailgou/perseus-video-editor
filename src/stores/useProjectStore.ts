@@ -5,10 +5,10 @@ export interface Clip {
   id: string;
   path: string;
   name: string;
-  duration: number; // Current duration (end - start)
-  sourceDuration: number; // Total file duration
-  start: number; // Start time in source file
-  end: number; // End time in source file
+  duration: number;
+  sourceDuration: number;
+  start: number;
+  end: number;
   thumbnail?: string;
   waveform?: string;
 }
@@ -24,6 +24,8 @@ interface ProjectState {
   currentTime: number;
   isPlaying: boolean;
   notification: Notification | null;
+  globalCurrentTime: number;
+  totalDuration: number;
   addClip: (clip: Omit<Clip, 'id' | 'duration' | 'start' | 'end'> & { duration: number }) => void;
   removeClip: (id: string) => void;
   setActiveClip: (id: string | null) => void;
@@ -33,29 +35,79 @@ interface ProjectState {
   splitClip: (id: string, time: number) => void;
   reorderClips: (startIndex: number, endIndex: number) => void;
   updateClip: (id: string, updates: Partial<Clip>) => void;
+  setGlobalCurrentTime: (time: number) => void;
+  getClipAtGlobalTime: (globalTime: number) => { clip: Clip; index: number; localTime: number } | null;
+  getClipPosition: (index: number) => { start: number; end: number } | null;
 }
 
-export const useProjectStore = create<ProjectState>((set) => ({
+const calculateTotalDuration = (clips: Clip[]): number => {
+  return clips.reduce((sum, clip) => sum + clip.duration, 0);
+};
+
+const getClipPositions = (clips: Clip[]): { start: number; end: number }[] => {
+  const positions: { start: number; end: number }[] = [];
+  let currentPos = 0;
+  clips.forEach(clip => {
+    positions.push({ start: currentPos, end: currentPos + clip.duration });
+    currentPos += clip.duration;
+  });
+  return positions;
+};
+
+export const useProjectStore = create<ProjectState>((set, get) => ({
   clips: [],
   activeClipId: null,
   currentTime: 0,
   isPlaying: false,
   notification: null,
+  globalCurrentTime: 0,
+  totalDuration: 0,
   addClip: (clip) =>
-    set((state) => ({
-      clips: [...state.clips, { 
+    set((state) => {
+      const newClip = { 
         ...clip, 
         id: uuidv4(),
         sourceDuration: clip.duration,
         start: 0,
         end: clip.duration
-      }],
-    })),
+      };
+      
+      const newClips = [...state.clips, newClip];
+      const isFirstClip = state.clips.length === 0;
+      
+      return {
+        clips: newClips,
+        totalDuration: calculateTotalDuration(newClips),
+        activeClipId: isFirstClip ? newClip.id : state.activeClipId,
+        currentTime: isFirstClip ? 0 : state.currentTime,
+        globalCurrentTime: isFirstClip ? 0 : state.globalCurrentTime
+      };
+    }),
   removeClip: (id) =>
-    set((state) => ({
-      clips: state.clips.filter((c) => c.id !== id),
-      activeClipId: state.activeClipId === id ? null : state.activeClipId,
-    })),
+    set((state) => {
+      const newClips = state.clips.filter((c) => c.id !== id);
+      const isRemovingActiveClip = state.activeClipId === id;
+      let newActiveClipId = isRemovingActiveClip ? null : state.activeClipId;
+      
+      if (isRemovingActiveClip && newClips.length > 0) {
+        const removedIndex = state.clips.findIndex(c => c.id === id);
+        if (removedIndex > 0) {
+          newActiveClipId = newClips[Math.min(removedIndex - 1, newClips.length - 1)].id;
+        } else if (newClips.length > 0) {
+          newActiveClipId = newClips[0].id;
+        }
+      }
+      
+      const newTotalDuration = calculateTotalDuration(newClips);
+      const newGlobalCurrentTime = Math.min(state.globalCurrentTime, Math.max(0, newTotalDuration - 0.001));
+      
+      return {
+        clips: newClips,
+        activeClipId: newActiveClipId,
+        totalDuration: newTotalDuration,
+        globalCurrentTime: newGlobalCurrentTime
+      };
+    }),
   setActiveClip: (id) => set({ activeClipId: id, currentTime: 0, isPlaying: false }),
   setCurrentTime: (time) => set({ currentTime: time }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
@@ -64,21 +116,27 @@ export const useProjectStore = create<ProjectState>((set) => ({
     const newClips = Array.from(state.clips);
     const [removed] = newClips.splice(startIndex, 1);
     newClips.splice(endIndex, 0, removed);
-    return { clips: newClips };
+    return { 
+      clips: newClips,
+      totalDuration: calculateTotalDuration(newClips)
+    };
   }),
-  updateClip: (id, updates) => set((state) => ({
-    clips: state.clips.map((clip) => {
+  updateClip: (id, updates) => set((state) => {
+    const newClips = state.clips.map((clip) => {
       if (clip.id === id) {
         const newClip = { ...clip, ...updates };
-        // Recalculate duration if bounds changed
         if (updates.start !== undefined || updates.end !== undefined) {
           newClip.duration = newClip.end - newClip.start;
         }
         return newClip;
       }
       return clip;
-    }),
-  })),
+    });
+    return {
+      clips: newClips,
+      totalDuration: calculateTotalDuration(newClips)
+    };
+  }),
   splitClip: (id, time) => set((state) => {
     const clipIndex = state.clips.findIndex(c => c.id === id);
     if (clipIndex === -1) {
@@ -87,16 +145,14 @@ export const useProjectStore = create<ProjectState>((set) => ({
     }
     
     const originalClip = state.clips[clipIndex];
-    // Calculate absolute split time in source
     const splitTimeInSource = originalClip.start + time;
 
     console.log(`Attempting split: Clip ${id} at time ${time} (source time: ${splitTimeInSource})`);
     console.log(`Clip bounds: start=${originalClip.start}, end=${originalClip.end}`);
 
-    // Allow a small buffer for float precision
     if (splitTimeInSource <= originalClip.start + 0.1 || splitTimeInSource >= originalClip.end - 0.1) {
       console.warn('Split failed: Split point too close to start or end');
-      return state; // Invalid split
+      return state;
     }
 
     const firstPart: Clip = {
@@ -118,6 +174,37 @@ export const useProjectStore = create<ProjectState>((set) => ({
     newClips.splice(clipIndex, 1, firstPart, secondPart);
     console.log('Split successful');
 
-    return { clips: newClips };
+    return { 
+      clips: newClips,
+      totalDuration: calculateTotalDuration(newClips)
+    };
   }),
+  setGlobalCurrentTime: (time) => set({ globalCurrentTime: time }),
+  getClipAtGlobalTime: (globalTime: number) => {
+    const state = get();
+    const positions = getClipPositions(state.clips);
+    for (let i = 0; i < state.clips.length; i++) {
+      if (globalTime >= positions[i].start && globalTime < positions[i].end) {
+        return {
+          clip: state.clips[i],
+          index: i,
+          localTime: globalTime - positions[i].start
+        };
+      }
+    }
+    if (state.clips.length > 0 && Math.abs(globalTime - positions[state.clips.length - 1].end) < 0.1) {
+      return {
+        clip: state.clips[state.clips.length - 1],
+        index: state.clips.length - 1,
+        localTime: state.clips[state.clips.length - 1].duration
+      };
+    }
+    return null;
+  },
+  getClipPosition: (index: number) => {
+    const state = get();
+    if (index < 0 || index >= state.clips.length) return null;
+    const positions = getClipPositions(state.clips);
+    return positions[index];
+  }
 }));
