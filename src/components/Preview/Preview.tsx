@@ -23,7 +23,9 @@ const Preview = () => {
     totalDuration,
     getClipAtGlobalTime,
     getClipPosition,
-    setActiveClip
+    setActiveClip,
+    globalVolume,
+    getActualDuration
   } = useProjectStore();
   
   const activeClip = clips.find((c) => c.id === activeClipId);
@@ -72,6 +74,14 @@ const Preview = () => {
     }
   }, []);
 
+  const getVideoTimeForClip = useCallback((clip: typeof clips[0], localTime: number): number => {
+    return clip.start + localTime * clip.playbackRate;
+  }, []);
+
+  const getLocalTimeFromVideo = useCallback((clip: typeof clips[0], videoTime: number): number => {
+    return (videoTime - clip.start) / clip.playbackRate;
+  }, []);
+
   const switchToClip = useCallback((index: number, localTime: number = 0) => {
     if (index < 0 || index >= clips.length) return;
     
@@ -80,13 +90,13 @@ const Preview = () => {
     
     if (!position || !videoRef.current) return;
     
-    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime);
+    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime, 'rate:', clip.playbackRate);
     
     isClipSwitching.current = true;
     setCurrentPreviewClipIndex(index);
     
     const needReload = clip.path !== lastPathRef.current;
-    const targetTime = clip.start + localTime;
+    const targetVideoTime = getVideoTimeForClip(clip, localTime);
     
     setActiveClip(clip.id);
     
@@ -97,6 +107,9 @@ const Preview = () => {
       lastPathRef.current = clip.path;
     }
     
+    videoRef.current.playbackRate = clip.playbackRate;
+    videoRef.current.volume = globalVolume * clip.volume;
+    
     const globalTime = position.start + localTime;
     setGlobalCurrentTime(globalTime);
     setCurrentTime(localTime);
@@ -106,8 +119,8 @@ const Preview = () => {
       pendingPlay.current = isPlaying;
       const handler = () => {
         if (videoRef.current) {
-          console.log('Video loaded, seeking to:', targetTime);
-          videoRef.current.currentTime = targetTime;
+          console.log('Video loaded, seeking to:', targetVideoTime);
+          videoRef.current.currentTime = targetVideoTime;
           if (pendingPlay.current) {
             playVideo();
             pendingPlay.current = false;
@@ -117,7 +130,7 @@ const Preview = () => {
       };
       videoRef.current.addEventListener('loadedmetadata', handler);
     } else {
-      videoRef.current.currentTime = targetTime;
+      videoRef.current.currentTime = targetVideoTime;
       if (isPlaying) {
         playVideo();
       }
@@ -126,7 +139,7 @@ const Preview = () => {
     setTimeout(() => {
       isClipSwitching.current = false;
     }, 200);
-  }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, isPlaying, playVideo]);
+  }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, isPlaying, playVideo, globalVolume, getVideoTimeForClip]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -154,13 +167,13 @@ const Preview = () => {
       console.log('Global time changed, switching to clip:', index);
       switchToClip(index, localTime);
     } else {
-      const targetTime = clip.start + localTime;
+      const targetTime = getVideoTimeForClip(clip, localTime);
       if (Math.abs(videoRef.current.currentTime - targetTime) > 0.2) {
         console.log('Seeking to:', targetTime);
         videoRef.current.currentTime = targetTime;
       }
     }
-  }, [globalCurrentTime, getCurrentClip, switchToClip, clips.length]);
+  }, [globalCurrentTime, getCurrentClip, switchToClip, clips.length, getVideoTimeForClip]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current || isSeeking.current || clips.length === 0) return;
@@ -202,7 +215,7 @@ const Preview = () => {
 
     const position = getClipPosition(index);
     if (position) {
-      const localTime = videoTime - clip.start;
+      const localTime = getLocalTimeFromVideo(clip, videoTime);
       const newGlobalTime = position.start + localTime;
       
       if (Math.abs(globalCurrentTime - newGlobalTime) > 0.05) {
@@ -234,7 +247,7 @@ const Preview = () => {
     
     const clipInfo = getClipAtGlobalTime(newTime);
     if (clipInfo && videoRef.current) {
-      const targetTime = clipInfo.clip.start + clipInfo.localTime;
+      const targetTime = getVideoTimeForClip(clipInfo.clip, clipInfo.localTime);
       videoRef.current.currentTime = targetTime;
       setActiveClip(clipInfo.clip.id);
     }
@@ -248,7 +261,7 @@ const Preview = () => {
     isSeeking.current = false;
     const clipInfo = getClipAtGlobalTime(globalCurrentTime);
     if (clipInfo && videoRef.current) {
-      videoRef.current.currentTime = clipInfo.clip.start + clipInfo.localTime;
+      videoRef.current.currentTime = getVideoTimeForClip(clipInfo.clip, clipInfo.localTime);
       lastVideoTimeUpdate.current = globalCurrentTime;
     }
   };
@@ -279,6 +292,26 @@ const Preview = () => {
       }
     }
   }, [activeClipId, clips.length]);
+
+  const currentClipInfo = getCurrentClip();
+  const playingClip = currentClipInfo?.clip || activeClip;
+
+  useEffect(() => {
+    if (!videoRef.current || !playingClip || lastPathRef.current !== playingClip.path) {
+      return;
+    }
+
+    if (Math.abs(videoRef.current.playbackRate - playingClip.playbackRate) > 0.01) {
+      console.log('Updating playback rate:', playingClip.playbackRate);
+      videoRef.current.playbackRate = playingClip.playbackRate;
+    }
+
+    const newVolume = globalVolume * playingClip.volume;
+    if (Math.abs(videoRef.current.volume - newVolume) > 0.01) {
+      console.log('Updating volume:', newVolume);
+      videoRef.current.volume = newVolume;
+    }
+  }, [playingClip?.playbackRate, playingClip?.volume, globalVolume, playingClip?.path]);
 
   const displayClip = getCurrentClip()?.clip || activeClip;
 
