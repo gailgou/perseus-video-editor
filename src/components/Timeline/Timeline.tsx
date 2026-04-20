@@ -14,7 +14,8 @@ const Timeline = () => {
     updateClip,
     totalDuration,
     getClipAtGlobalTime,
-    getClipPosition
+    getClipPosition,
+    getActualDuration
   } = useProjectStore();
   
   const [pixelsPerSecond, setPixelsPerSecond] = useState(10);
@@ -28,11 +29,12 @@ const Timeline = () => {
     const positions: { start: number; end: number }[] = [];
     let currentPos = 0;
     clips.forEach(clip => {
-      positions.push({ start: currentPos, end: currentPos + clip.duration });
-      currentPos += clip.duration;
+      const actualDuration = getActualDuration(clip);
+      positions.push({ start: currentPos, end: currentPos + actualDuration });
+      currentPos += actualDuration;
     });
     return positions;
-  }, [clips]);
+  }, [clips, getActualDuration]);
 
   const handleDragStart = (index: number) => {
     if (trimming) return;
@@ -136,11 +138,14 @@ const Timeline = () => {
            )}
 
            {clips.map((clip, index) => {
-             const width = Math.max(60, clip.duration * pixelsPerSecond);
+             const actualDuration = getActualDuration(clip);
+             const width = Math.max(60, actualDuration * pixelsPerSecond);
              const isActive = activeClipId === clip.id;
              const isDragOver = dragOverIndex === index && draggedIndex !== index;
              const isActiveInPreview = activeClipInPreview?.index === index;
              const isDragging = draggedIndex === index;
+             
+             const hasEffects = clip.playbackRate !== 1 || clip.isReversed || clip.volume !== 1;
              
              return (
                <div
@@ -200,10 +205,25 @@ const Timeline = () => {
                  />
 
                  <div className="p-2 overflow-hidden pointer-events-none">
-                    <div className={clsx(
-                        "text-[10px] font-medium truncate z-10",
-                        isActive ? "text-accent" : isActiveInPreview ? "text-green-400" : "text-text-secondary"
-                    )}>{clip.name}</div>
+                    <div className="flex items-center justify-between">
+                      <div className={clsx(
+                          "text-[10px] font-medium truncate z-10",
+                          isActive ? "text-accent" : isActiveInPreview ? "text-green-400" : "text-text-secondary"
+                      )}>{clip.name}</div>
+                      {hasEffects && (
+                        <div className="flex items-center space-x-1 ml-1">
+                          {clip.isReversed && (
+                            <span className="text-[8px] bg-purple-500/30 text-purple-300 px-1 rounded" title="Reversed">R</span>
+                          )}
+                          {clip.playbackRate !== 1 && (
+                            <span className="text-[8px] bg-blue-500/30 text-blue-300 px-1 rounded" title={`Speed: ${clip.playbackRate}x`}>{clip.playbackRate}x</span>
+                          )}
+                          {clip.volume !== 1 && (
+                            <span className="text-[8px] bg-orange-500/30 text-orange-300 px-1 rounded" title={`Volume: ${(clip.volume * 100).toFixed(0)}%`}>{(clip.volume * 100).toFixed(0)}%</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
                     {isActiveInPreview && activeClipInPreview && (
                       <div className="text-[9px] text-green-400/80">
                         {t('timeline.playing')}: {activeClipInPreview.localTime.toFixed(1)}s
@@ -219,7 +239,10 @@ const Timeline = () => {
                  )}
                  
                  <div className="p-2 pt-0 z-10 text-right pointer-events-none">
-                    <div className="text-[9px] text-text-muted">{clip.duration.toFixed(1)}s</div>
+                    <div className="text-[9px] text-text-muted">
+                      {actualDuration.toFixed(1)}s
+                      {clip.playbackRate !== 1 && <span className="text-text-muted/60 ml-1">({(clip.end - clip.start).toFixed(1)}s)</span>}
+                    </div>
                  </div>
                </div>
              );
