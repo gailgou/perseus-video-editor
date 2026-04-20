@@ -325,6 +325,28 @@ const Preview = () => {
     }
   }, [activeClipId, clips.length]);
 
+  const currentClipInfo = getCurrentClip();
+  const playingClip = currentClipInfo?.clip || activeClip;
+
+  useEffect(() => {
+    if (!videoRef.current || !playingClip || lastPathRef.current !== playingClip.path) {
+      return;
+    }
+
+    const newPlaybackRate = playingClip.isReversed ? -playingClip.playbackRate : playingClip.playbackRate;
+    const newVolume = globalVolume * playingClip.volume;
+
+    if (Math.abs(videoRef.current.playbackRate - newPlaybackRate) > 0.01) {
+      console.log('Updating playback rate:', newPlaybackRate);
+      videoRef.current.playbackRate = newPlaybackRate;
+    }
+
+    if (Math.abs(videoRef.current.volume - newVolume) > 0.01) {
+      console.log('Updating volume:', newVolume);
+      videoRef.current.volume = newVolume;
+    }
+  }, [playingClip?.playbackRate, playingClip?.isReversed, playingClip?.volume, globalVolume, playingClip?.path]);
+
   const displayClip = getCurrentClip()?.clip || activeClip;
 
   if (!displayClip || clips.length === 0) {
