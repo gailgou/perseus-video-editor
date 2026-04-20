@@ -10,7 +10,14 @@ const formatTime = (seconds: number) => {
   return `${m}:${s.toString().padStart(2, '0')}.${ms}`;
 };
 
-const PRELOAD_THRESHOLD = 3;
+const PRELOAD_THRESHOLD = 5;
+
+interface VideoState {
+  path: string | null;
+  clipId: string | null;
+  isReady: boolean;
+  targetTime: number | null;
+}
 
 const Preview = () => {
   const { 
@@ -29,19 +36,46 @@ const Preview = () => {
   } = useProjectStore();
   
   const activeClip = clips.find((c) => c.id === activeClipId);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const preloadVideoRef = useRef<HTMLVideoElement>(null);
-  const isSeeking = useRef(false);
-  const currentPathRef = useRef<string | null>(null);
-  const preloadPathRef = useRef<string | null>(null);
   const { t } = useLanguage();
   
+  const video1Ref = useRef<HTMLVideoElement>(null);
+  const video2Ref = useRef<HTMLVideoElement>(null);
+  
+  const activeVideoIndexRef = useRef<1 | 2>(1);
+  const [activeVideoIndex, setActiveVideoIndex] = useState<1 | 2>(1);
+  
+  const video1StateRef = useRef<VideoState>({ path: null, clipId: null, isReady: false, targetTime: null });
+  const video2StateRef = useRef<VideoState>({ path: null, clipId: null, isReady: false, targetTime: null });
+  
+  const isSeeking = useRef(false);
   const lastVideoTimeUpdate = useRef<number>(0);
-  const isClipSwitching = useRef(false);
+  const isTransitioning = useRef(false);
   const pendingPlayRef = useRef(false);
   const [currentPreviewClipIndex, setCurrentPreviewClipIndex] = useState<number>(0);
-  const preloadStateRef = useRef<{ path: string; loaded: boolean } | null>(null);
   const lastClipIndexRef = useRef<number>(-1);
+  
+  const currentClipIdRef = useRef<string | null>(null);
+  const isPlayingRef = useRef(false);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  const getActiveVideo = useCallback(() => {
+    return activeVideoIndexRef.current === 1 ? video1Ref.current : video2Ref.current;
+  }, []);
+
+  const getInactiveVideo = useCallback(() => {
+    return activeVideoIndexRef.current === 1 ? video2Ref.current : video1Ref.current;
+  }, []);
+
+  const getActiveState = useCallback(() => {
+    return activeVideoIndexRef.current === 1 ? video1StateRef.current : video2StateRef.current;
+  }, []);
+
+  const getInactiveState = useCallback(() => {
+    return activeVideoIndexRef.current === 1 ? video2StateRef.current : video1StateRef.current;
+  }, []);
 
   const getCurrentClip = useCallback(() => {
     if (clips.length === 0) return null;
@@ -68,176 +102,251 @@ const Preview = () => {
     return null;
   }, [clips, globalCurrentTime, activeClip, activeClipId, currentTime, getClipAtGlobalTime, getClipPosition]);
 
-  const playVideo = useCallback(() => {
-    if (videoRef.current) {
-      videoRef.current.play().catch((err) => {
-        console.warn('Play failed:', err);
-        pendingPlayRef.current = true;
-      });
-    }
-  }, []);
-
-  const preloadNextClip = useCallback((currentIndex: number) => {
-    if (!preloadVideoRef.current || clips.length <= 1) return;
+  const preloadClip = useCallback((clipIndex: number, startTime: number = 0) => {
+    if (clips.length <= 1) return;
+    if (clipIndex < 0 || clipIndex >= clips.length) return;
     
-    const nextIndex = currentIndex + 1;
-    if (nextIndex >= clips.length) return;
+    const clip = clips[clipIndex];
+    const inactiveVideo = getInactiveVideo();
+    const inactiveState = getInactiveState();
     
-    const nextClip = clips[nextIndex];
-    const nextPath = nextClip.path;
+    if (!inactiveVideo) return;
     
-    if (preloadPathRef.current === nextPath) {
+    if (inactiveState.path === clip.path && inactiveState.isReady) {
+      console.log('Clip already preloaded and ready:', clip.name);
       return;
     }
     
-    console.log('Preloading next clip:', nextClip.name);
-    preloadPathRef.current = nextPath;
-    preloadStateRef.current = { path: nextPath, loaded: false };
+    console.log('Preloading clip:', clip.name);
+    
+    inactiveState.path = clip.path;
+    inactiveState.clipId = clip.id;
+    inactiveState.isReady = false;
+    inactiveState.targetTime = clip.start + startTime;
     
     const handleCanPlayThrough = () => {
-      console.log('Preloaded clip ready:', nextClip.name);
-      if (preloadStateRef.current && preloadStateRef.current.path === nextPath) {
-        preloadStateRef.current.loaded = true;
+      console.log('Preloaded clip ready (canplaythrough):', clip.name);
+      inactiveState.isReady = true;
+      inactiveVideo.removeEventListener('canplaythrough', handleCanPlayThrough);
+      
+      if (inactiveState.targetTime !== null && inactiveState.targetTime > 0) {
+        console.log('Seeking preloaded clip to:', inactiveState.targetTime);
+        inactiveVideo.currentTime = inactiveState.targetTime;
       }
-      preloadVideoRef.current?.removeEventListener('canplaythrough', handleCanPlayThrough);
     };
     
-    preloadVideoRef.current.addEventListener('canplaythrough', handleCanPlayThrough);
-    preloadVideoRef.current.src = convertFileSrc(nextPath);
-    preloadVideoRef.current.load();
-  }, [clips]);
+    const handleError = (e: Event) => {
+      console.error('Error preloading clip:', clip.name, e);
+      inactiveVideo.removeEventListener('canplaythrough', handleCanPlayThrough);
+      inactiveVideo.removeEventListener('error', handleError);
+    };
+    
+    inactiveVideo.addEventListener('canplaythrough', handleCanPlayThrough);
+    inactiveVideo.addEventListener('error', handleError);
+    
+    inactiveVideo.src = convertFileSrc(clip.path);
+    inactiveVideo.load();
+  }, [clips, getInactiveVideo, getInactiveState]);
 
-  const switchToClip = useCallback((index: number, localTime: number = 0, shouldPlay: boolean = isPlaying) => {
+  const switchToClip = useCallback((index: number, localTime: number = 0, shouldPlay: boolean = isPlayingRef.current) => {
     if (index < 0 || index >= clips.length) return;
     
     const clip = clips[index];
     const position = getClipPosition(index);
     
-    if (!position || !videoRef.current) return;
+    if (!position) return;
     
-    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime, 'shouldPlay:', shouldPlay);
-    
-    isClipSwitching.current = true;
-    setCurrentPreviewClipIndex(index);
-    lastClipIndexRef.current = index;
+    console.log('=== Switching to clip:', index, clip.name, 'localTime:', localTime, 'shouldPlay:', shouldPlay, '===');
     
     const targetSeekTime = clip.start + localTime;
-    const currentPath = currentPathRef.current;
-    const needReload = clip.path !== currentPath;
+    const globalTime = position.start + localTime;
+    
+    setCurrentPreviewClipIndex(index);
+    lastClipIndexRef.current = index;
+    currentClipIdRef.current = clip.id;
     
     setActiveClip(clip.id);
-    
-    const globalTime = position.start + localTime;
     setGlobalCurrentTime(globalTime);
     setCurrentTime(localTime);
     lastVideoTimeUpdate.current = globalTime;
     
-    const isPreloaded = preloadStateRef.current && 
-      preloadStateRef.current.path === clip.path && 
-      preloadStateRef.current.loaded;
+    const activeVideo = getActiveVideo();
+    const activeState = getActiveState();
+    const inactiveVideo = getInactiveVideo();
+    const inactiveState = getInactiveState();
     
-    if (needReload) {
-      console.log('Need to load new source:', clip.path, 'isPreloaded:', isPreloaded);
-      
-      if (preloadVideoRef.current && isPreloaded) {
-        console.log('Using preloaded video');
-        
-        const preloadSrc = preloadVideoRef.current.src;
-        
-        preloadVideoRef.current.pause();
-        
-        videoRef.current.src = preloadSrc;
-        
-        preloadPathRef.current = null;
-        preloadStateRef.current = null;
-        
-        currentPathRef.current = clip.path;
-        
-        videoRef.current.currentTime = targetSeekTime;
-        
-        if (shouldPlay || pendingPlayRef.current) {
-          videoRef.current.play().catch(() => {
-            pendingPlayRef.current = true;
-          });
-          pendingPlayRef.current = false;
-        }
-        
-        isClipSwitching.current = false;
-        preloadNextClip(index);
-        return;
-      }
-      
-      console.log('Loading video from scratch');
-      
-      const handleLoadedData = () => {
-        if (!videoRef.current) return;
-        
-        console.log('Video loadeddata, seeking to:', targetSeekTime);
-        
-        videoRef.current.currentTime = targetSeekTime;
-        
-        const handleSeeked = () => {
-          if (!videoRef.current) return;
-          
-          console.log('Seek completed');
-          
-          if (shouldPlay || pendingPlayRef.current) {
-            console.log('Starting playback');
-            videoRef.current.play().catch(() => {
-              pendingPlayRef.current = true;
-            });
-            pendingPlayRef.current = false;
-          }
-          
-          isClipSwitching.current = false;
-          videoRef.current.removeEventListener('seeked', handleSeeked);
-          
-          preloadNextClip(index);
-        };
-        
-        videoRef.current.addEventListener('seeked', handleSeeked);
-        videoRef.current.removeEventListener('loadeddata', handleLoadedData);
-      };
-      
-      videoRef.current.addEventListener('loadeddata', handleLoadedData);
-      
-      currentPathRef.current = clip.path;
-      videoRef.current.src = convertFileSrc(clip.path);
-      videoRef.current.load();
-    } else {
-      console.log('Same source, just seeking to:', targetSeekTime);
+    if (!activeVideo) return;
+    
+    if (activeState.path === clip.path) {
+      console.log('Same source as active video, just seeking');
+      activeVideo.currentTime = targetSeekTime;
       
       const handleSeeked = () => {
-        if (!videoRef.current) return;
+        if (shouldPlay || pendingPlayRef.current) {
+          activeVideo.play().catch(() => {
+            pendingPlayRef.current = true;
+          });
+          pendingPlayRef.current = false;
+        }
+        activeVideo.removeEventListener('seeked', handleSeeked);
+      };
+      
+      activeVideo.addEventListener('seeked', handleSeeked);
+      
+      const nextIndex = index + 1;
+      if (nextIndex < clips.length) {
+        preloadClip(nextIndex, 0);
+      }
+      return;
+    }
+    
+    if (inactiveState.path === clip.path && inactiveState.isReady && inactiveVideo) {
+      console.log('=== Using PRELOADED video for seamless transition ===');
+      
+      isTransitioning.current = true;
+      
+      inactiveVideo.currentTime = targetSeekTime;
+      
+      const handleInactiveSeeked = () => {
+        console.log('Preloaded video seeked, starting transition');
         
         if (shouldPlay || pendingPlayRef.current) {
-          videoRef.current.play().catch(() => {
+          inactiveVideo.play().catch((err) => {
+            console.warn('Inactive video play failed:', err);
             pendingPlayRef.current = true;
           });
           pendingPlayRef.current = false;
         }
         
-        isClipSwitching.current = false;
-        videoRef.current.removeEventListener('seeked', handleSeeked);
+        activeVideo.pause();
+        
+        const oldIndex = activeVideoIndexRef.current;
+        const newIndex = oldIndex === 1 ? 2 : 1;
+        activeVideoIndexRef.current = newIndex as 1 | 2;
+        setActiveVideoIndex(newIndex as 1 | 2);
+        
+        console.log('Switched active video from', oldIndex, 'to', newIndex);
+        
+        const nextIndex = index + 1;
+        if (nextIndex < clips.length) {
+          setTimeout(() => preloadClip(nextIndex, 0), 100);
+        }
+        
+        isTransitioning.current = false;
+        inactiveVideo.removeEventListener('seeked', handleInactiveSeeked);
+        console.log('=== Transition complete ===');
       };
       
-      videoRef.current.addEventListener('seeked', handleSeeked);
-      videoRef.current.currentTime = targetSeekTime;
+      inactiveVideo.addEventListener('seeked', handleInactiveSeeked);
+      return;
     }
-  }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, isPlaying, preloadNextClip]);
+    
+    console.log('=== Loading video from scratch (not preloaded) ===');
+    
+    isTransitioning.current = true;
+    
+    activeVideo.pause();
+    
+    const handleLoadedData = () => {
+      if (!activeVideo) return;
+      
+      console.log('Video loadeddata, seeking to:', targetSeekTime);
+      
+      activeVideo.currentTime = targetSeekTime;
+      
+      const handleSeeked = () => {
+        console.log('Seek completed');
+        
+        if (shouldPlay || pendingPlayRef.current) {
+          console.log('Starting playback');
+          activeVideo.play().catch(() => {
+            pendingPlayRef.current = true;
+          });
+          pendingPlayRef.current = false;
+        }
+        
+        isTransitioning.current = false;
+        activeVideo.removeEventListener('seeked', handleSeeked);
+        
+        const nextIndex = index + 1;
+        if (nextIndex < clips.length) {
+          setTimeout(() => preloadClip(nextIndex, 0), 200);
+        }
+      };
+      
+      activeVideo.addEventListener('seeked', handleSeeked);
+      activeVideo.removeEventListener('loadeddata', handleLoadedData);
+    };
+    
+    activeVideo.addEventListener('loadeddata', handleLoadedData);
+    
+    activeState.path = clip.path;
+    activeState.clipId = clip.id;
+    activeState.isReady = false;
+    
+    const handleCanPlayThrough = () => {
+      activeState.isReady = true;
+      activeVideo?.removeEventListener('canplaythrough', handleCanPlayThrough);
+    };
+    
+    activeVideo.addEventListener('canplaythrough', handleCanPlayThrough);
+    
+    activeVideo.src = convertFileSrc(clip.path);
+    activeVideo.load();
+    
+  }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, getActiveVideo, getActiveState, getInactiveVideo, getInactiveState, preloadClip]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      if (isPlaying && !isClipSwitching.current) {
-        playVideo();
+    const activeVideo = getActiveVideo();
+    const inactiveVideo = getInactiveVideo();
+    
+    if (activeVideo) {
+      if (isPlaying && !isTransitioning.current) {
+        activeVideo.play().catch((err) => {
+          console.warn('Active video play failed:', err);
+          pendingPlayRef.current = true;
+        });
       } else {
-        videoRef.current.pause();
+        activeVideo.pause();
       }
     }
-  }, [isPlaying, playVideo]);
+    
+    if (inactiveVideo) {
+      inactiveVideo.pause();
+    }
+  }, [isPlaying, getActiveVideo, getInactiveVideo]);
 
   useEffect(() => {
-    if (!videoRef.current || clips.length === 0) return;
+    if (clips.length === 0) {
+      video1StateRef.current = { path: null, clipId: null, isReady: false, targetTime: null };
+      video2StateRef.current = { path: null, clipId: null, isReady: false, targetTime: null };
+      currentClipIdRef.current = null;
+      return;
+    }
+    
+    const clipInfo = getCurrentClip();
+    if (clipInfo) {
+      if (clipInfo.clip.id !== currentClipIdRef.current) {
+        console.log('Current clip changed, switching to:', clipInfo.clip.name);
+        switchToClip(clipInfo.index, clipInfo.localTime, isPlaying);
+      }
+    } else {
+      switchToClip(0, 0, isPlaying);
+    }
+  }, [clips.length]);
+
+  useEffect(() => {
+    if (clips.length > 0 && activeClip && currentClipIdRef.current === null) {
+      const index = clips.findIndex(c => c.id === activeClipId);
+      if (index >= 0) {
+        switchToClip(index, 0, isPlaying);
+      }
+    }
+  }, [activeClipId, clips.length]);
+
+  useEffect(() => {
+    if (!getActiveVideo() || clips.length === 0) return;
+    if (isTransitioning.current) return;
     
     const clipInfo = getCurrentClip();
     if (!clipInfo) return;
@@ -246,24 +355,17 @@ const Preview = () => {
       return;
     }
 
-    const { clip, index, localTime } = clipInfo;
-    
-    if (clip.path !== currentPathRef.current) {
-      console.log('Global time changed, switching to clip:', index);
-      switchToClip(index, localTime);
-    } else {
-      const targetTime = clip.start + localTime;
-      if (Math.abs(videoRef.current.currentTime - targetTime) > 0.2) {
-        console.log('Seeking to:', targetTime);
-        videoRef.current.currentTime = targetTime;
-      }
+    if (clipInfo.clip.id !== currentClipIdRef.current) {
+      console.log('Global time changed to different clip, switching');
+      switchToClip(clipInfo.index, clipInfo.localTime);
     }
-  }, [globalCurrentTime, getCurrentClip, switchToClip, clips.length]);
+  }, [globalCurrentTime, getCurrentClip, switchToClip, clips.length, getActiveVideo]);
 
-  const handleTimeUpdate = () => {
-    if (!videoRef.current || isSeeking.current || clips.length === 0) return;
+  const handleTimeUpdate = useCallback(() => {
+    const activeVideo = getActiveVideo();
+    if (!activeVideo || isSeeking.current || clips.length === 0) return;
     
-    if (isClipSwitching.current) return;
+    if (isTransitioning.current) return;
 
     const clipInfo = getCurrentClip();
     if (!clipInfo) {
@@ -272,25 +374,30 @@ const Preview = () => {
     }
 
     const { clip, index } = clipInfo;
-    const videoTime = videoRef.current.currentTime;
+    const videoTime = activeVideo.currentTime;
     const remainingTime = clip.end - videoTime;
     
     if (remainingTime <= PRELOAD_THRESHOLD && remainingTime > 0) {
-      preloadNextClip(index);
+      const nextIndex = index + 1;
+      if (nextIndex < clips.length) {
+        preloadClip(nextIndex, 0);
+      }
     }
     
     if (videoTime < clip.start - 0.01) {
       console.log('Video time before clip start, seeking:', videoTime, clip.start);
-      videoRef.current.currentTime = clip.start;
+      activeVideo.currentTime = clip.start;
       return;
     }
 
-    if (videoTime >= clip.end - 0.05) {
-      console.log('Clip ended, videoTime:', videoTime, 'clip.end:', clip.end);
+    if (videoTime >= clip.end - 0.03) {
+      console.log('=== Clip END detected ===');
+      console.log('videoTime:', videoTime, 'clip.end:', clip.end);
+      
       const nextIndex = index + 1;
       
       if (nextIndex < clips.length) {
-        console.log('Switching to next clip:', nextIndex);
+        console.log('Switching to NEXT clip:', nextIndex);
         pendingPlayRef.current = true;
         switchToClip(nextIndex, 0, true);
       } else {
@@ -298,7 +405,9 @@ const Preview = () => {
         setIsPlaying(false);
         setGlobalCurrentTime(0);
         lastVideoTimeUpdate.current = 0;
-        currentPathRef.current = null;
+        currentClipIdRef.current = null;
+        activeVideoIndexRef.current = 1;
+        setActiveVideoIndex(1);
         switchToClip(0, 0, false);
       }
       return;
@@ -315,14 +424,16 @@ const Preview = () => {
         setCurrentTime(localTime);
       }
     }
-  };
+  }, [clips, getActiveVideo, getCurrentClip, getClipPosition, globalCurrentTime, preloadClip, setGlobalCurrentTime, setCurrentTime, setIsPlaying, switchToClip]);
 
   const togglePlay = () => {
     if (clips.length === 0) return;
     
     const clipInfo = getCurrentClip();
-    if (!isPlaying && clipInfo && videoRef.current) {
-      if (clipInfo.clip.path !== currentPathRef.current) {
+    const activeVideo = getActiveVideo();
+    
+    if (!isPlaying && clipInfo && activeVideo) {
+      if (clipInfo.clip.id !== currentClipIdRef.current) {
         pendingPlayRef.current = true;
         switchToClip(clipInfo.index, clipInfo.localTime, true);
         return;
@@ -339,12 +450,15 @@ const Preview = () => {
     lastVideoTimeUpdate.current = newTime;
     
     const clipInfo = getClipAtGlobalTime(newTime);
-    if (clipInfo && videoRef.current) {
+    const activeVideo = getActiveVideo();
+    
+    if (clipInfo && activeVideo) {
       const targetTime = clipInfo.clip.start + clipInfo.localTime;
-      if (clipInfo.clip.path !== currentPathRef.current) {
+      
+      if (clipInfo.clip.id !== currentClipIdRef.current) {
         switchToClip(clipInfo.index, clipInfo.localTime, isPlaying);
       } else {
-        videoRef.current.currentTime = targetTime;
+        activeVideo.currentTime = targetTime;
       }
       setActiveClip(clipInfo.clip.id);
     }
@@ -357,51 +471,19 @@ const Preview = () => {
   const handleSeekEnd = () => {
     isSeeking.current = false;
     const clipInfo = getClipAtGlobalTime(globalCurrentTime);
-    if (clipInfo && videoRef.current) {
+    const activeVideo = getActiveVideo();
+    
+    if (clipInfo && activeVideo) {
       const targetTime = clipInfo.clip.start + clipInfo.localTime;
-      if (clipInfo.clip.path !== currentPathRef.current) {
+      
+      if (clipInfo.clip.id !== currentClipIdRef.current) {
         switchToClip(clipInfo.index, clipInfo.localTime, isPlaying);
       } else {
-        videoRef.current.currentTime = targetTime;
+        activeVideo.currentTime = targetTime;
       }
       lastVideoTimeUpdate.current = globalCurrentTime;
     }
   };
-
-  useEffect(() => {
-    if (clips.length === 0) {
-      currentPathRef.current = null;
-      preloadPathRef.current = null;
-      preloadStateRef.current = null;
-      return;
-    }
-    
-    const clipInfo = getCurrentClip();
-    if (clipInfo) {
-      if (clipInfo.clip.path !== currentPathRef.current) {
-        switchToClip(clipInfo.index, clipInfo.localTime, isPlaying);
-      }
-    } else {
-      switchToClip(0, 0, isPlaying);
-    }
-  }, [clips.length]);
-
-  useEffect(() => {
-    if (clips.length > 0 && activeClip && currentPathRef.current === null) {
-      const index = clips.findIndex(c => c.id === activeClipId);
-      if (index >= 0) {
-        switchToClip(index, 0, isPlaying);
-      }
-    }
-  }, [activeClipId, clips.length]);
-
-  useEffect(() => {
-    const currentClipInfo = getCurrentClip();
-    if (currentClipInfo && currentClipInfo.index !== lastClipIndexRef.current) {
-      lastClipIndexRef.current = currentClipInfo.index;
-      preloadNextClip(currentClipInfo.index);
-    }
-  }, [getCurrentClip, preloadNextClip]);
 
   const displayClip = getCurrentClip()?.clip || activeClip;
 
@@ -439,32 +521,36 @@ const Preview = () => {
 
   return (
     <div className="w-full h-full flex flex-col bg-bg-primary relative group">
-      <video
-        ref={preloadVideoRef}
-        className="hidden"
-        preload="auto"
-        muted
-        playsInline
-      />
-      
       <div className="flex-1 flex items-center justify-center bg-bg-primary relative overflow-hidden">
         <video
-          ref={videoRef}
-          src={currentPathRef.current ? convertFileSrc(currentPathRef.current) : convertFileSrc(displayClip.path)}
-          className="max-h-full max-w-full shadow-2xl"
+          ref={video2Ref}
+          className={clsx(
+            "absolute max-h-full max-w-full shadow-2xl transition-opacity duration-75",
+            activeVideoIndex === 2 ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
           onTimeUpdate={handleTimeUpdate}
-          onEnded={() => {
-            console.log('Video ended event');
-          }}
+          onError={(e) => console.error('Video2 Error:', e)}
+          preload="auto"
+          muted={false}
+          playsInline
+        />
+        
+        <video
+          ref={video1Ref}
+          className={clsx(
+            "absolute max-h-full max-w-full shadow-2xl transition-opacity duration-75",
+            activeVideoIndex === 1 ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+          onTimeUpdate={handleTimeUpdate}
           onClick={togglePlay}
-          onError={(e) => console.error('Video Error:', e, currentPathRef.current || displayClip.path)}
+          onError={(e) => console.error('Video1 Error:', e)}
           preload="auto"
           muted={false}
           playsInline
         />
         
         {clips.length > 1 && (
-          <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-sm rounded px-2 py-1 text-xs text-white">
+          <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-sm rounded px-2 py-1 text-xs text-white z-10 pointer-events-none">
             {t('preview.previewingProject')} {currentPreviewClipIndex + 1}/{clips.length}: {displayClip.name}
           </div>
         )}
