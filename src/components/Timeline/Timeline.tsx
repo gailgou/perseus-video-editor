@@ -34,41 +34,23 @@ const Timeline = () => {
     return positions;
   }, [clips]);
 
-  const handleDragStart = useCallback((index: number) => {
+  const handleDragStart = (index: number) => {
     if (trimming) return;
     setDraggedIndex(index);
     setDragOverIndex(null);
-  }, [trimming]);
+  };
 
-  const handleDragOver = useCallback((e: React.DragEvent, index: number) => {
+  const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (draggedIndex !== null && draggedIndex !== index) {
-      setDragOverIndex(index);
-    }
-  }, [draggedIndex]);
+  };
 
-  const handleDragLeave = useCallback(() => {
-  }, []);
-
-  const handleDrop = useCallback((e: React.DragEvent, index: number) => {
-    e.preventDefault();
-    e.stopPropagation();
-    
+  const handleDrop = (index: number) => {
     if (draggedIndex !== null && draggedIndex !== index) {
-      console.log('=== Drop Event ===');
-      console.log('draggedIndex:', draggedIndex);
-      console.log('dropIndex:', index);
-      console.log('Before order:', clips.map((c, i) => `${i}:${c.name}`).join(', '));
-      
       reorderClips(draggedIndex, index);
-      
-      console.log('After order should be updated');
     }
-    
     setDraggedIndex(null);
     setDragOverIndex(null);
-  }, [draggedIndex, reorderClips, clips]);
+  };
 
   const startTrim = (e: React.MouseEvent, id: string, type: 'start' | 'end', initialValue: number) => {
     e.stopPropagation();
@@ -165,9 +147,9 @@ const Timeline = () => {
                  key={clip.id}
                  draggable={!trimming}
                  onDragStart={() => handleDragStart(index)}
-                 onDragOver={(e) => handleDragOver(e, index)}
-                 onDragLeave={handleDragLeave}
-                 onDrop={(e) => handleDrop(e, index)}
+                 onDragOver={handleDragOver}
+                 onDragLeave={() => setDragOverIndex(null)}
+                 onDrop={() => handleDrop(index)}
                  onClick={(e) => {
                    e.stopPropagation();
                    setActiveClip(clip.id);

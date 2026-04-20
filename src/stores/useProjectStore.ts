@@ -112,32 +112,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   setCurrentTime: (time) => set({ currentTime: time }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
   setNotification: (notification) => set({ notification }),
-  reorderClips: (startIndex, endIndex) => {
-    console.log('=== reorderClips ===');
-    console.log('startIndex:', startIndex, 'endIndex:', endIndex);
-    
-    set((state) => {
-      if (startIndex === endIndex) return state;
-      
-      const newClips = Array.from(state.clips);
-      console.log('Before:', newClips.map((c, i) => `${i}:${c.name}`).join(', '));
-      
-      const [removed] = newClips.splice(startIndex, 1);
-      
-      let insertIndex = endIndex;
-      
-      console.log('Inserting at index:', insertIndex);
-      
-      newClips.splice(insertIndex, 0, removed);
-      
-      console.log('After:', newClips.map((c, i) => `${i}:${c.name}`).join(', '));
-      
-      return { 
-        clips: newClips,
-        totalDuration: calculateTotalDuration(newClips)
-      };
-    });
-  },
+  reorderClips: (startIndex, endIndex) => set((state) => {
+    const newClips = Array.from(state.clips);
+    const [removed] = newClips.splice(startIndex, 1);
+    newClips.splice(endIndex, 0, removed);
+    return { 
+      clips: newClips,
+      totalDuration: calculateTotalDuration(newClips)
+    };
+  }),
   updateClip: (id, updates) => set((state) => {
     const newClips = state.clips.map((clip) => {
       if (clip.id === id) {
