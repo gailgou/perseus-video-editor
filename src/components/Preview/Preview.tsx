@@ -90,42 +90,49 @@ const Preview = () => {
     
     setActiveClip(clip.id);
     
-    if (needReload) {
-      console.log('Loading new video source:', clip.path);
-      videoRef.current.src = convertFileSrc(clip.path);
-      videoRef.current.load();
-      lastPathRef.current = clip.path;
-    }
-    
     const globalTime = position.start + localTime;
     setGlobalCurrentTime(globalTime);
     setCurrentTime(localTime);
     lastVideoTimeUpdate.current = globalTime;
     
     if (needReload) {
+      console.log('Loading new video source:', clip.path);
+      videoRef.current.src = convertFileSrc(clip.path);
+      videoRef.current.load();
+      lastPathRef.current = clip.path;
+      
       pendingPlay.current = isPlaying;
-      const handler = () => {
+      
+      const handleLoaded = () => {
         if (videoRef.current) {
-          console.log('Video loaded, seeking to:', targetTime);
+          console.log('Video can play, seeking to:', targetTime);
           videoRef.current.currentTime = targetTime;
-          if (pendingPlay.current) {
-            playVideo();
-            pendingPlay.current = false;
-          }
-          videoRef.current.removeEventListener('loadedmetadata', handler);
+          
+          const handleSeeked = () => {
+            if (videoRef.current && pendingPlay.current) {
+              console.log('Seek completed, starting playback');
+              playVideo();
+              pendingPlay.current = false;
+            }
+            if (videoRef.current) {
+              videoRef.current.removeEventListener('seeked', handleSeeked);
+            }
+            isClipSwitching.current = false;
+          };
+          
+          videoRef.current.addEventListener('seeked', handleSeeked);
+          videoRef.current.removeEventListener('canplay', handleLoaded);
         }
       };
-      videoRef.current.addEventListener('loadedmetadata', handler);
+      
+      videoRef.current.addEventListener('canplay', handleLoaded);
     } else {
       videoRef.current.currentTime = targetTime;
       if (isPlaying) {
         playVideo();
       }
-    }
-    
-    setTimeout(() => {
       isClipSwitching.current = false;
-    }, 200);
+    }
   }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, isPlaying, playVideo]);
 
   useEffect(() => {
