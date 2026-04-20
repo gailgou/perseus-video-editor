@@ -15,7 +15,10 @@ const Toolbar = () => {
     clips, 
     setNotification,
     globalVolume,
-    setGlobalVolume
+    setGlobalVolume,
+    getClipAtGlobalTime,
+    globalCurrentTime,
+    setActiveClip
   } = useProjectStore();
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
@@ -33,7 +36,18 @@ const Toolbar = () => {
   }, []);
 
   const handleSplit = () => {
-    if (activeClipId) {
+    const clipInfo = getClipAtGlobalTime(globalCurrentTime);
+    if (clipInfo) {
+      console.log('Splitting at globalTime:', globalCurrentTime, 'clip:', clipInfo.clip.name, 'localTime:', clipInfo.localTime);
+      
+      if (activeClipId !== clipInfo.clip.id) {
+        setActiveClip(clipInfo.clip.id);
+      }
+      
+      splitClip(clipInfo.clip.id, clipInfo.localTime);
+      bro.track('clip_split');
+    } else if (activeClipId) {
+      console.log('Falling back to activeClip for split');
       splitClip(activeClipId, currentTime);
       bro.track('clip_split');
     }

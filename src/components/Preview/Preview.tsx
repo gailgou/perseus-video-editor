@@ -75,16 +75,10 @@ const Preview = () => {
   }, []);
 
   const getVideoTimeForClip = useCallback((clip: typeof clips[0], localTime: number): number => {
-    if (clip.isReversed) {
-      return clip.end - localTime * clip.playbackRate;
-    }
     return clip.start + localTime * clip.playbackRate;
   }, []);
 
   const getLocalTimeFromVideo = useCallback((clip: typeof clips[0], videoTime: number): number => {
-    if (clip.isReversed) {
-      return (clip.end - videoTime) / clip.playbackRate;
-    }
     return (videoTime - clip.start) / clip.playbackRate;
   }, []);
 
@@ -96,7 +90,7 @@ const Preview = () => {
     
     if (!position || !videoRef.current) return;
     
-    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime, 'reversed:', clip.isReversed, 'rate:', clip.playbackRate);
+    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime, 'rate:', clip.playbackRate);
     
     isClipSwitching.current = true;
     setCurrentPreviewClipIndex(index);
@@ -113,7 +107,7 @@ const Preview = () => {
       lastPathRef.current = clip.path;
     }
     
-    videoRef.current.playbackRate = clip.isReversed ? -clip.playbackRate : clip.playbackRate;
+    videoRef.current.playbackRate = clip.playbackRate;
     videoRef.current.volume = globalVolume * clip.volume;
     
     const globalTime = position.start + localTime;
@@ -195,54 +189,28 @@ const Preview = () => {
     const { clip, index } = clipInfo;
     const videoTime = videoRef.current.currentTime;
     
-    if (clip.isReversed) {
-      if (videoTime > clip.end + 0.01) {
-        console.log('Reversed: Video time after clip end, seeking:', videoTime, clip.end);
-        videoRef.current.currentTime = clip.end;
-        return;
-      }
+    if (videoTime < clip.start - 0.01) {
+      console.log('Video time before clip start, seeking:', videoTime, clip.start);
+      videoRef.current.currentTime = clip.start;
+      return;
+    }
 
-      if (videoTime <= clip.start + 0.05) {
-        console.log('Reversed: Clip ended, videoTime:', videoTime, 'clip.start:', clip.start);
-        const nextIndex = index + 1;
-        
-        if (nextIndex < clips.length) {
-          console.log('Switching to next clip:', nextIndex);
-          pendingPlay.current = true;
-          switchToClip(nextIndex, 0);
-        } else {
-          console.log('All clips ended, pausing');
-          setIsPlaying(false);
-          setGlobalCurrentTime(0);
-          lastVideoTimeUpdate.current = 0;
-          switchToClip(0, 0);
-        }
-        return;
+    if (videoTime >= clip.end - 0.05) {
+      console.log('Clip ended, videoTime:', videoTime, 'clip.end:', clip.end);
+      const nextIndex = index + 1;
+      
+      if (nextIndex < clips.length) {
+        console.log('Switching to next clip:', nextIndex);
+        pendingPlay.current = true;
+        switchToClip(nextIndex, 0);
+      } else {
+        console.log('All clips ended, pausing');
+        setIsPlaying(false);
+        setGlobalCurrentTime(0);
+        lastVideoTimeUpdate.current = 0;
+        switchToClip(0, 0);
       }
-    } else {
-      if (videoTime < clip.start - 0.01) {
-        console.log('Video time before clip start, seeking:', videoTime, clip.start);
-        videoRef.current.currentTime = clip.start;
-        return;
-      }
-
-      if (videoTime >= clip.end - 0.05) {
-        console.log('Clip ended, videoTime:', videoTime, 'clip.end:', clip.end);
-        const nextIndex = index + 1;
-        
-        if (nextIndex < clips.length) {
-          console.log('Switching to next clip:', nextIndex);
-          pendingPlay.current = true;
-          switchToClip(nextIndex, 0);
-        } else {
-          console.log('All clips ended, pausing');
-          setIsPlaying(false);
-          setGlobalCurrentTime(0);
-          lastVideoTimeUpdate.current = 0;
-          switchToClip(0, 0);
-        }
-        return;
-      }
+      return;
     }
 
     const position = getClipPosition(index);
@@ -333,19 +301,17 @@ const Preview = () => {
       return;
     }
 
-    const newPlaybackRate = playingClip.isReversed ? -playingClip.playbackRate : playingClip.playbackRate;
-    const newVolume = globalVolume * playingClip.volume;
-
-    if (Math.abs(videoRef.current.playbackRate - newPlaybackRate) > 0.01) {
-      console.log('Updating playback rate:', newPlaybackRate);
-      videoRef.current.playbackRate = newPlaybackRate;
+    if (Math.abs(videoRef.current.playbackRate - playingClip.playbackRate) > 0.01) {
+      console.log('Updating playback rate:', playingClip.playbackRate);
+      videoRef.current.playbackRate = playingClip.playbackRate;
     }
 
+    const newVolume = globalVolume * playingClip.volume;
     if (Math.abs(videoRef.current.volume - newVolume) > 0.01) {
       console.log('Updating volume:', newVolume);
       videoRef.current.volume = newVolume;
     }
-  }, [playingClip?.playbackRate, playingClip?.isReversed, playingClip?.volume, globalVolume, playingClip?.path]);
+  }, [playingClip?.playbackRate, playingClip?.volume, globalVolume, playingClip?.path]);
 
   const displayClip = getCurrentClip()?.clip || activeClip;
 

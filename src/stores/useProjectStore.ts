@@ -163,9 +163,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
     
     const originalClip = state.clips[clipIndex];
-    const splitTimeInSource = originalClip.start + time;
+    const splitTimeInSource = originalClip.start + time * originalClip.playbackRate;
 
-    console.log(`Attempting split: Clip ${id} at time ${time} (source time: ${splitTimeInSource})`);
+    console.log(`Attempting split: Clip ${id} at localTime ${time} (source time: ${splitTimeInSource}, playbackRate: ${originalClip.playbackRate})`);
     console.log(`Clip bounds: start=${originalClip.start}, end=${originalClip.end}`);
 
     if (splitTimeInSource <= originalClip.start + 0.1 || splitTimeInSource >= originalClip.end - 0.1) {
