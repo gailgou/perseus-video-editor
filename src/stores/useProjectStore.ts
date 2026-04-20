@@ -126,7 +126,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         globalCurrentTime: newGlobalCurrentTime
       };
     }),
-  setActiveClip: (id) => set({ activeClipId: id, currentTime: 0, isPlaying: false }),
+  setActiveClip: (id) => set((state) => {
+    return { activeClipId: id, currentTime: 0 };
+  }),
   setCurrentTime: (time) => set({ currentTime: time }),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
   setNotification: (notification) => set({ notification }),
@@ -192,9 +194,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     newClips.splice(clipIndex, 1, firstPart, secondPart);
     console.log('Split successful');
 
+    let newActiveClipId = state.activeClipId;
+    if (state.activeClipId === id) {
+      newActiveClipId = secondPart.id;
+    }
+
     return { 
       clips: newClips,
-      totalDuration: calculateTotalDuration(newClips)
+      totalDuration: calculateTotalDuration(newClips),
+      activeClipId: newActiveClipId
     };
   }),
   setGlobalCurrentTime: (time) => set({ globalCurrentTime: time }),
