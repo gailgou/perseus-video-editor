@@ -9,6 +9,9 @@ export interface Clip {
   sourceDuration: number;
   start: number;
   end: number;
+  playbackRate: number;
+  isReversed: boolean;
+  volume: number;
   thumbnail?: string;
   waveform?: string;
 }
@@ -26,7 +29,8 @@ interface ProjectState {
   notification: Notification | null;
   globalCurrentTime: number;
   totalDuration: number;
-  addClip: (clip: Omit<Clip, 'id' | 'duration' | 'start' | 'end'> & { duration: number }) => void;
+  globalVolume: number;
+  addClip: (clip: Omit<Clip, 'id' | 'duration' | 'start' | 'end' | 'playbackRate' | 'isReversed' | 'volume'> & { duration: number }) => void;
   removeClip: (id: string) => void;
   setActiveClip: (id: string | null) => void;
   setCurrentTime: (time: number) => void;
@@ -36,20 +40,30 @@ interface ProjectState {
   reorderClips: (startIndex: number, endIndex: number) => void;
   updateClip: (id: string, updates: Partial<Clip>) => void;
   setGlobalCurrentTime: (time: number) => void;
+  setGlobalVolume: (volume: number) => void;
+  setClipVolume: (id: string, volume: number) => void;
+  setClipPlaybackRate: (id: string, rate: number) => void;
+  toggleClipReverse: (id: string) => void;
   getClipAtGlobalTime: (globalTime: number) => { clip: Clip; index: number; localTime: number } | null;
   getClipPosition: (index: number) => { start: number; end: number } | null;
+  getActualDuration: (clip: Clip) => number;
 }
 
+const getActualDuration = (clip: Clip): number => {
+  return (clip.end - clip.start) / clip.playbackRate;
+};
+
 const calculateTotalDuration = (clips: Clip[]): number => {
-  return clips.reduce((sum, clip) => sum + clip.duration, 0);
+  return clips.reduce((sum, clip) => sum + getActualDuration(clip), 0);
 };
 
 const getClipPositions = (clips: Clip[]): { start: number; end: number }[] => {
   const positions: { start: number; end: number }[] = [];
   let currentPos = 0;
   clips.forEach(clip => {
-    positions.push({ start: currentPos, end: currentPos + clip.duration });
-    currentPos += clip.duration;
+    const actualDuration = getActualDuration(clip);
+    positions.push({ start: currentPos, end: currentPos + actualDuration });
+    currentPos += actualDuration;
   });
   return positions;
 };
@@ -62,14 +76,18 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   notification: null,
   globalCurrentTime: 0,
   totalDuration: 0,
+  globalVolume: 1,
   addClip: (clip) =>
     set((state) => {
-      const newClip = { 
+      const newClip: Clip = { 
         ...clip, 
         id: uuidv4(),
         sourceDuration: clip.duration,
         start: 0,
-        end: clip.duration
+        end: clip.duration,
+        playbackRate: 1,
+        isReversed: false,
+        volume: 1
       };
       
       const newClips = [...state.clips, newClip];
@@ -180,6 +198,38 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     };
   }),
   setGlobalCurrentTime: (time) => set({ globalCurrentTime: time }),
+  setGlobalVolume: (volume) => set({ globalVolume: Math.max(0, Math.min(2, volume)) }),
+  setClipVolume: (id, volume) => set((state) => {
+    const newClips = state.clips.map((clip) => {
+      if (clip.id === id) {
+        return { ...clip, volume: Math.max(0, Math.min(2, volume)) };
+      }
+      return clip;
+    });
+    return { clips: newClips };
+  }),
+  setClipPlaybackRate: (id, rate) => set((state) => {
+    const newClips = state.clips.map((clip) => {
+      if (clip.id === id) {
+        return { ...clip, playbackRate: Math.max(0.5, Math.min(2, rate)) };
+      }
+      return clip;
+    });
+    return {
+      clips: newClips,
+      totalDuration: calculateTotalDuration(newClips)
+    };
+  }),
+  toggleClipReverse: (id) => set((state) => {
+    const newClips = state.clips.map((clip) => {
+      if (clip.id === id) {
+        return { ...clip, isReversed: !clip.isReversed };
+      }
+      return clip;
+    });
+    return { clips: newClips };
+  }),
+  getActualDuration: (clip) => getActualDuration(clip),
   getClipAtGlobalTime: (globalTime: number) => {
     const state = get();
     const positions = getClipPositions(state.clips);
@@ -196,7 +246,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       return {
         clip: state.clips[state.clips.length - 1],
         index: state.clips.length - 1,
-        localTime: state.clips[state.clips.length - 1].duration
+        localTime: getActualDuration(state.clips[state.clips.length - 1])
       };
     }
     return null;

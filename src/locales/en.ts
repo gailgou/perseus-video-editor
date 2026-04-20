@@ -40,6 +40,11 @@ export const en = {
     exportError: 'Export Failed. See console.',
     splitTitle: 'Split',
     deleteTitle: 'Delete',
+    reverseTitle: 'Reverse Playback',
+    speedTitle: 'Playback Speed',
+    speed: 'Speed',
+    clipVolumeTitle: 'Clip Volume',
+    globalVolumeTitle: 'Global Volume',
   }
 };
 

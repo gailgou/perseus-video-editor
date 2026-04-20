@@ -42,5 +42,10 @@ export const pt_BR: TranslationType = {
     exportError: 'Falha na exportação. Veja o console.',
     splitTitle: 'Dividir',
     deleteTitle: 'Excluir',
+    reverseTitle: 'Reprodução Reversa',
+    speedTitle: 'Velocidade de Reprodução',
+    speed: 'Velocidade',
+    clipVolumeTitle: 'Volume do Clipe',
+    globalVolumeTitle: 'Volume Global',
   }
 };
