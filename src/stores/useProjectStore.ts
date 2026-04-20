@@ -116,9 +116,41 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const newClips = Array.from(state.clips);
     const [removed] = newClips.splice(startIndex, 1);
     newClips.splice(endIndex, 0, removed);
+    
+    const currentClipInfo = state.getClipAtGlobalTime(state.globalCurrentTime);
+    
+    let newGlobalCurrentTime = state.globalCurrentTime;
+    
+    if (currentClipInfo) {
+      const movedClipId = removed.id;
+      
+      if (currentClipInfo.clip.id === movedClipId) {
+        const newIndex = newClips.findIndex(c => c.id === movedClipId);
+        const newPositions = getClipPositions(newClips);
+        if (newIndex >= 0 && newPositions[newIndex]) {
+          newGlobalCurrentTime = newPositions[newIndex].start + currentClipInfo.localTime;
+        }
+      } else {
+        const currentClipIndex = state.clips.findIndex(c => c.id === currentClipInfo.clip.id);
+        let newCurrentClipIndex = currentClipIndex;
+        
+        if (currentClipIndex > startIndex && currentClipIndex <= endIndex) {
+          newCurrentClipIndex = currentClipIndex - 1;
+        } else if (currentClipIndex < startIndex && currentClipIndex >= endIndex) {
+          newCurrentClipIndex = currentClipIndex + 1;
+        }
+        
+        const newPositions = getClipPositions(newClips);
+        if (newCurrentClipIndex >= 0 && newPositions[newCurrentClipIndex]) {
+          newGlobalCurrentTime = newPositions[newCurrentClipIndex].start + currentClipInfo.localTime;
+        }
+      }
+    }
+    
     return { 
       clips: newClips,
-      totalDuration: calculateTotalDuration(newClips)
+      totalDuration: calculateTotalDuration(newClips),
+      globalCurrentTime: newGlobalCurrentTime
     };
   }),
   updateClip: (id, updates) => set((state) => {

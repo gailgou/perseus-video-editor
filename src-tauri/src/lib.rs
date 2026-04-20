@@ -367,6 +367,26 @@ async fn export_video(
         args.push("-map".to_string());
         args.push("[outa]".to_string());
     }
+    
+    args.push("-c:v".to_string());
+    args.push("libx264".to_string());
+    args.push("-preset".to_string());
+    args.push("medium".to_string());
+    args.push("-crf".to_string());
+    args.push("23".to_string());
+    
+    if any_audio {
+        args.push("-c:a".to_string());
+        args.push("aac".to_string());
+        args.push("-b:a".to_string());
+        args.push("192k".to_string());
+    }
+    
+    args.push("-movflags".to_string());
+    args.push("+faststart".to_string());
+    args.push("-pix_fmt".to_string());
+    args.push("yuv420p".to_string());
+    
     args.push("-y".to_string());
     args.push(output_path.clone());
 

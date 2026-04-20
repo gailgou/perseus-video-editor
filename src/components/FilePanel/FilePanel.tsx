@@ -6,9 +6,34 @@ import { api } from '../../lib/api';
 import { bro } from '../../lib/analytics';
 
 const FilePanel = () => {
-  const { clips, addClip, setActiveClip, activeClipId } = useProjectStore();
+  const { clips, addClip, setActiveClip, activeClipId, reorderClips } = useProjectStore();
   const [isImporting, setIsImporting] = useState(false);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const { t } = useLanguage();
+
+  const handleDragStart = (index: number) => {
+    setDraggedIndex(index);
+    setDragOverIndex(null);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+  };
+
+  const handleDragEnter = (index: number) => {
+    if (draggedIndex !== null && draggedIndex !== index) {
+      setDragOverIndex(index);
+    }
+  };
+
+  const handleDrop = (index: number) => {
+    if (draggedIndex !== null && draggedIndex !== index) {
+      reorderClips(draggedIndex, index);
+    }
+    setDraggedIndex(null);
+    setDragOverIndex(null);
+  };
 
   const handleImport = async () => {
     try {
@@ -112,53 +137,71 @@ const FilePanel = () => {
 
           ) : (
 
-            clips.map((clip) => (
+            clips.map((clip, index) => {
+              const isDragging = draggedIndex === index;
+              const isDragOver = dragOverIndex === index && draggedIndex !== null && draggedIndex !== index;
 
-              <div 
+              return (
 
-                key={clip.id}
+                <div 
+                  key={clip.id}
+                  draggable
+                  onDragStart={() => handleDragStart(index)}
+                  onDragOver={handleDragOver}
+                  onDragEnter={() => handleDragEnter(index)}
+                  onDrop={() => handleDrop(index)}
+                  onDragEnd={() => { setDraggedIndex(null); setDragOverIndex(null); }}
 
-                onClick={() => setActiveClip(clip.id)}
+                  onClick={() => setActiveClip(clip.id)}
 
-                className={clsx(
+                  className={clsx(
 
-                  "p-2 bg-bg-elevated rounded hover:bg-bg-surface cursor-pointer flex items-center space-x-3 group border border-transparent hover:border-border-primary transition-all",
+                    "p-2 bg-bg-elevated rounded hover:bg-bg-surface cursor-pointer flex items-center space-x-3 group border border-transparent hover:border-border-primary transition-all relative",
 
-                  activeClipId === clip.id ? "border-accent ring-1 ring-accent-dim" : ""
-
-                )}
-
-              >
-
-                <div className="w-16 h-9 bg-bg-primary rounded overflow-hidden flex-shrink-0 relative">
-
-                  {clip.thumbnail ? (
-
-                    <img src={clip.thumbnail} alt={clip.name} className="w-full h-full object-cover" />
-
-                  ) : (
-
-                    <div className="w-full h-full flex items-center justify-center text-xs text-text-muted">
-
-                      {t('filePanel.noImg')}
-
-                    </div>
+                    activeClipId === clip.id ? "border-accent ring-1 ring-accent-dim" : "",
+                    isDragging && "opacity-40 scale-95",
+                    isDragOver && "ring-2 ring-accent ring-offset-1 ring-offset-bg-secondary"
 
                   )}
 
+                >
+                  {isDragOver && draggedIndex !== null && (
+                    <div className={clsx(
+                      "absolute top-0 bottom-0 w-1 bg-accent rounded z-40",
+                      draggedIndex > index ? "-left-1" : "-right-1"
+                    )} />
+                  )}
+
+                  <div className="w-16 h-9 bg-bg-primary rounded overflow-hidden flex-shrink-0 relative">
+
+                    {clip.thumbnail ? (
+
+                      <img src={clip.thumbnail} alt={clip.name} className="w-full h-full object-cover" />
+
+                    ) : (
+
+                      <div className="w-full h-full flex items-center justify-center text-xs text-text-muted">
+
+                        {t('filePanel.noImg')}
+
+                      </div>
+
+                    )}
+
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+
+                    <div className="text-sm font-medium truncate text-text-primary group-hover:text-accent transition-colors">{clip.name}</div>
+
+                    <div className="text-xs text-text-secondary">{clip.duration.toFixed(1)}s</div>
+
+                  </div>
+
                 </div>
 
-                <div className="min-w-0 flex-1">
-
-                  <div className="text-sm font-medium truncate text-text-primary group-hover:text-accent transition-colors">{clip.name}</div>
-
-                  <div className="text-xs text-text-secondary">{clip.duration.toFixed(1)}s</div>
-
-                </div>
-
-              </div>
-
-            ))
+              );
+            })
 
           )}
 
