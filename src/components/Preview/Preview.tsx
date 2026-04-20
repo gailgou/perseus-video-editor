@@ -23,20 +23,23 @@ const Preview = () => {
     totalDuration,
     getClipAtGlobalTime,
     getClipPosition,
-    setActiveClip
+    setActiveClip,
+    globalVolume,
+    getActualDuration
   } = useProjectStore();
   
   const activeClip = clips.find((c) => c.id === activeClipId);
   const videoRef = useRef<HTMLVideoElement>(null);
   const isSeeking = useRef(false);
-  const lastPathRef = useRef<string | null>(null);
   const { t } = useLanguage();
   
   const lastVideoTimeUpdate = useRef<number>(0);
   const isClipSwitching = useRef(false);
-  const pendingPlay = useRef(false);
   const [currentPreviewClipIndex, setCurrentPreviewClipIndex] = useState<number>(0);
-  const [hasVideo, setHasVideo] = useState(false);
+  const [currentVideoSrc, setCurrentVideoSrc] = useState<string | null>(null);
+  
+  const reversePlaybackRef = useRef<number | null>(null);
+  const lastReverseTimeRef = useRef<number>(0);
 
   const getCurrentClip = useCallback(() => {
     if (clips.length === 0) return null;
@@ -66,110 +69,249 @@ const Preview = () => {
   const playVideo = useCallback(() => {
     if (videoRef.current) {
       videoRef.current.play().catch((err) => {
-        console.warn('Play failed, will retry:', err);
-        pendingPlay.current = true;
+        console.warn('Play failed:', err);
       });
     }
   }, []);
 
-  const switchToClip = useCallback((index: number, localTime: number = 0) => {
-    if (index < 0 || index >= clips.length) return;
-    
-    const clip = clips[index];
-    const position = getClipPosition(index);
-    
-    if (!position || !videoRef.current) return;
-    
-    console.log('Switching to clip:', index, clip.name, 'localTime:', localTime);
-    
-    isClipSwitching.current = true;
-    setCurrentPreviewClipIndex(index);
-    
-    const needReload = clip.path !== lastPathRef.current;
-    const targetTime = clip.start + localTime;
-    
-    setActiveClip(clip.id);
-    
-    if (needReload) {
-      console.log('Loading new video source:', clip.path);
-      videoRef.current.src = convertFileSrc(clip.path);
-      videoRef.current.load();
-      lastPathRef.current = clip.path;
+  const pauseVideo = useCallback(() => {
+    if (videoRef.current) {
+      videoRef.current.pause();
     }
+  }, []);
+
+  const getVideoTimeForClip = useCallback((clip: typeof clips[0], localTime: number): number => {
+    return clip.start + localTime * clip.playbackRate;
+  }, []);
+
+  const getLocalTimeFromVideo = useCallback((clip: typeof clips[0], videoTime: number): number => {
+    return (videoTime - clip.start) / clip.playbackRate;
+  }, []);
+
+  const currentClipInfo = getCurrentClip();
+  const playingClip = currentClipInfo?.clip || activeClip;
+  const displayClip = playingClip;
+
+  const displayClipSrc = displayClip ? convertFileSrc(displayClip.path) : null;
+
+  const stopReversePlayback = useCallback(() => {
+    if (reversePlaybackRef.current) {
+      cancelAnimationFrame(reversePlaybackRef.current);
+      reversePlaybackRef.current = null;
+    }
+  }, []);
+
+  const startReversePlayback = useCallback(() => {
+    if (!videoRef.current || !displayClip) return;
     
-    const globalTime = position.start + localTime;
-    setGlobalCurrentTime(globalTime);
-    setCurrentTime(localTime);
-    lastVideoTimeUpdate.current = globalTime;
+    stopReversePlayback();
+    pauseVideo();
     
-    if (needReload) {
-      pendingPlay.current = isPlaying;
+    const clipInfo = getCurrentClip();
+    if (!clipInfo) return;
+    
+    const { clip, index } = clipInfo;
+    const position = getClipPosition(index);
+    if (!position) return;
+    
+    const actualDuration = getActualDuration(clip);
+    const localTime = globalCurrentTime - position.start;
+    
+    let currentLocalTime = localTime;
+    
+    const tick = (timestamp: number) => {
+      if (lastReverseTimeRef.current === 0) {
+        lastReverseTimeRef.current = timestamp;
+      }
+      
+      const delta = (timestamp - lastReverseTimeRef.current) / 1000;
+      lastReverseTimeRef.current = timestamp;
+      
+      const timeStep = delta * clip.playbackRate;
+      currentLocalTime -= timeStep;
+      
+      if (currentLocalTime <= 0) {
+        const nextIndex = index - 1;
+        if (nextIndex >= 0) {
+          const nextClip = clips[nextIndex];
+          const nextPosition = getClipPosition(nextIndex);
+          if (nextPosition) {
+            if (nextClip.isReversed) {
+              isClipSwitching.current = true;
+              setCurrentPreviewClipIndex(nextIndex);
+              setActiveClip(nextClip.id);
+              setGlobalCurrentTime(nextPosition.end);
+              setCurrentTime(getActualDuration(nextClip));
+              
+              const nextSrc = convertFileSrc(nextClip.path);
+              if (currentVideoSrc !== nextSrc) {
+                setCurrentVideoSrc(nextSrc);
+                videoRef.current.src = nextSrc;
+                videoRef.current.load();
+                
+                const handler = () => {
+                  if (videoRef.current) {
+                    videoRef.current.currentTime = nextClip.end;
+                    videoRef.current.playbackRate = nextClip.playbackRate;
+                    videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * nextClip.volume));
+                    lastReverseTimeRef.current = 0;
+                    reversePlaybackRef.current = requestAnimationFrame(tick);
+                    videoRef.current.removeEventListener('loadedmetadata', handler);
+                  }
+                };
+                videoRef.current.addEventListener('loadedmetadata', handler);
+              } else {
+                videoRef.current.currentTime = nextClip.end;
+                videoRef.current.playbackRate = nextClip.playbackRate;
+                videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * nextClip.volume));
+                lastReverseTimeRef.current = 0;
+                reversePlaybackRef.current = requestAnimationFrame(tick);
+              }
+              
+              setTimeout(() => {
+                isClipSwitching.current = false;
+              }, 200);
+            } else {
+              isClipSwitching.current = true;
+              setCurrentPreviewClipIndex(nextIndex);
+              setActiveClip(nextClip.id);
+              setGlobalCurrentTime(nextPosition.start);
+              setCurrentTime(0);
+              
+              const nextSrc = convertFileSrc(nextClip.path);
+              if (currentVideoSrc !== nextSrc) {
+                setCurrentVideoSrc(nextSrc);
+                videoRef.current.src = nextSrc;
+                videoRef.current.load();
+                
+                const handler = () => {
+                  if (videoRef.current) {
+                    videoRef.current.currentTime = nextClip.start;
+                    videoRef.current.playbackRate = nextClip.playbackRate;
+                    videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * nextClip.volume));
+                    videoRef.current.removeEventListener('loadedmetadata', handler);
+                  }
+                };
+                videoRef.current.addEventListener('loadedmetadata', handler);
+              } else {
+                videoRef.current.currentTime = nextClip.start;
+                videoRef.current.playbackRate = nextClip.playbackRate;
+                videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * nextClip.volume));
+              }
+              
+              setTimeout(() => {
+                isClipSwitching.current = false;
+              }, 200);
+            }
+          }
+        } else {
+          setIsPlaying(false);
+          setGlobalCurrentTime(0);
+          lastVideoTimeUpdate.current = 0;
+          if (clips.length > 0) {
+            const firstClip = clips[0];
+            setActiveClip(firstClip.id);
+            setCurrentTime(0);
+            if (videoRef.current) {
+              videoRef.current.currentTime = firstClip.start;
+            }
+          }
+        }
+        return;
+      }
+      
+      const videoTime = getVideoTimeForClip(clip, currentLocalTime);
+      if (videoRef.current) {
+        videoRef.current.currentTime = videoTime;
+      }
+      
+      const newGlobalTime = position.start + currentLocalTime;
+      if (Math.abs(globalCurrentTime - newGlobalTime) > 0.05) {
+        lastVideoTimeUpdate.current = newGlobalTime;
+        setGlobalCurrentTime(newGlobalTime);
+        setCurrentTime(currentLocalTime);
+      }
+      
+      reversePlaybackRef.current = requestAnimationFrame(tick);
+    };
+    
+    lastReverseTimeRef.current = 0;
+    reversePlaybackRef.current = requestAnimationFrame(tick);
+  }, [displayClip, getCurrentClip, getClipPosition, getActualDuration, globalCurrentTime, clips, currentVideoSrc, globalVolume, stopReversePlayback, pauseVideo, getVideoTimeForClip, setIsPlaying, setGlobalCurrentTime, setCurrentTime, setActiveClip, setCurrentVideoSrc, setCurrentPreviewClipIndex]);
+
+  useEffect(() => {
+    if (!displayClip || !videoRef.current) return;
+
+    if (currentVideoSrc !== displayClipSrc) {
+      console.log('Loading video source:', displayClip.path);
+      setCurrentVideoSrc(displayClipSrc);
+      videoRef.current.src = displayClipSrc;
+      videoRef.current.load();
+      
       const handler = () => {
         if (videoRef.current) {
-          console.log('Video loaded, seeking to:', targetTime);
-          videoRef.current.currentTime = targetTime;
-          if (pendingPlay.current) {
-            playVideo();
-            pendingPlay.current = false;
+          const clipInfo = getCurrentClip();
+          if (clipInfo) {
+            const targetTime = getVideoTimeForClip(clipInfo.clip, clipInfo.localTime);
+            videoRef.current.currentTime = targetTime;
           }
+          videoRef.current.playbackRate = displayClip.playbackRate;
+          videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * displayClip.volume));
+          
           videoRef.current.removeEventListener('loadedmetadata', handler);
         }
       };
       videoRef.current.addEventListener('loadedmetadata', handler);
     } else {
-      videoRef.current.currentTime = targetTime;
-      if (isPlaying) {
-        playVideo();
+      const rate = Math.max(0.5, Math.min(2, displayClip.playbackRate));
+      if (Math.abs(videoRef.current.playbackRate - rate) > 0.01) {
+        console.log('Updating playback rate:', rate);
+        videoRef.current.playbackRate = rate;
+      }
+
+      const volume = Math.max(0, Math.min(2, globalVolume * displayClip.volume));
+      if (Math.abs(videoRef.current.volume - volume) > 0.01) {
+        console.log('Updating volume:', volume);
+        videoRef.current.volume = volume;
       }
     }
-    
-    setTimeout(() => {
-      isClipSwitching.current = false;
-    }, 200);
-  }, [clips, getClipPosition, setActiveClip, setGlobalCurrentTime, setCurrentTime, isPlaying, playVideo]);
+  }, [displayClip?.path, displayClip?.playbackRate, displayClip?.volume, globalVolume, currentVideoSrc, displayClipSrc, getCurrentClip, getVideoTimeForClip]);
 
   useEffect(() => {
-    if (videoRef.current) {
-      if (isPlaying) {
-        playVideo();
-      } else {
-        videoRef.current.pause();
-      }
-    }
-  }, [isPlaying, playVideo]);
-
-  useEffect(() => {
-    if (!videoRef.current || clips.length === 0) return;
-    
-    const clipInfo = getCurrentClip();
-    if (!clipInfo) return;
-    
-    if (Math.abs(globalCurrentTime - lastVideoTimeUpdate.current) < 0.1) {
+    if (!displayClip) {
+      stopReversePlayback();
       return;
     }
-
-    const { clip, index, localTime } = clipInfo;
     
-    if (clip.path !== lastPathRef.current) {
-      console.log('Global time changed, switching to clip:', index);
-      switchToClip(index, localTime);
+    if (isPlaying && displayClip.isReversed) {
+      startReversePlayback();
     } else {
-      const targetTime = clip.start + localTime;
-      if (Math.abs(videoRef.current.currentTime - targetTime) > 0.2) {
-        console.log('Seeking to:', targetTime);
-        videoRef.current.currentTime = targetTime;
+      stopReversePlayback();
+      if (videoRef.current) {
+        if (isPlaying) {
+          playVideo();
+        } else {
+          pauseVideo();
+        }
       }
     }
-  }, [globalCurrentTime, getCurrentClip, switchToClip, clips.length]);
+    
+    return () => {
+      stopReversePlayback();
+    };
+  }, [isPlaying, displayClip?.isReversed, displayClip, startReversePlayback, stopReversePlayback, playVideo, pauseVideo]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current || isSeeking.current || clips.length === 0) return;
     
     if (isClipSwitching.current) return;
-
+    
     const clipInfo = getCurrentClip();
     if (!clipInfo) {
-      console.log('No clip info at global time:', globalCurrentTime);
+      return;
+    }
+
+    if (clipInfo.clip.isReversed && isPlaying) {
       return;
     }
 
@@ -177,32 +319,73 @@ const Preview = () => {
     const videoTime = videoRef.current.currentTime;
     
     if (videoTime < clip.start - 0.01) {
-      console.log('Video time before clip start, seeking:', videoTime, clip.start);
       videoRef.current.currentTime = clip.start;
       return;
     }
 
     if (videoTime >= clip.end - 0.05) {
-      console.log('Clip ended, videoTime:', videoTime, 'clip.end:', clip.end);
       const nextIndex = index + 1;
       
       if (nextIndex < clips.length) {
-        console.log('Switching to next clip:', nextIndex);
-        pendingPlay.current = true;
-        switchToClip(nextIndex, 0);
+        const nextClip = clips[nextIndex];
+        const nextPosition = getClipPosition(nextIndex);
+        if (nextPosition) {
+          isClipSwitching.current = true;
+          setCurrentPreviewClipIndex(nextIndex);
+          setActiveClip(nextClip.id);
+          setGlobalCurrentTime(nextPosition.start);
+          setCurrentTime(0);
+          
+          const nextSrc = convertFileSrc(nextClip.path);
+          if (currentVideoSrc !== nextSrc) {
+            setCurrentVideoSrc(nextSrc);
+            videoRef.current.src = nextSrc;
+            videoRef.current.load();
+            
+            const handler = () => {
+              if (videoRef.current) {
+                videoRef.current.currentTime = nextClip.start;
+                videoRef.current.playbackRate = nextClip.playbackRate;
+                videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * nextClip.volume));
+                if (isPlaying) {
+                  playVideo();
+                }
+                videoRef.current.removeEventListener('loadedmetadata', handler);
+              }
+            };
+            videoRef.current.addEventListener('loadedmetadata', handler);
+          } else {
+            videoRef.current.currentTime = nextClip.start;
+            videoRef.current.playbackRate = nextClip.playbackRate;
+            videoRef.current.volume = Math.max(0, Math.min(2, globalVolume * nextClip.volume));
+            if (isPlaying) {
+              playVideo();
+            }
+          }
+          
+          setTimeout(() => {
+            isClipSwitching.current = false;
+          }, 200);
+        }
       } else {
-        console.log('All clips ended, pausing');
         setIsPlaying(false);
         setGlobalCurrentTime(0);
         lastVideoTimeUpdate.current = 0;
-        switchToClip(0, 0);
+        if (clips.length > 0) {
+          const firstClip = clips[0];
+          setActiveClip(firstClip.id);
+          setCurrentTime(0);
+          if (videoRef.current) {
+            videoRef.current.currentTime = firstClip.start;
+          }
+        }
       }
       return;
     }
 
     const position = getClipPosition(index);
     if (position) {
-      const localTime = videoTime - clip.start;
+      const localTime = getLocalTimeFromVideo(clip, videoTime);
       const newGlobalTime = position.start + localTime;
       
       if (Math.abs(globalCurrentTime - newGlobalTime) > 0.05) {
@@ -215,13 +398,6 @@ const Preview = () => {
 
   const togglePlay = () => {
     if (clips.length === 0) return;
-    
-    const clipInfo = getCurrentClip();
-    if (!isPlaying && clipInfo && videoRef.current) {
-      if (clipInfo.clip.path !== lastPathRef.current) {
-        switchToClip(clipInfo.index, clipInfo.localTime);
-      }
-    }
     setIsPlaying(!isPlaying);
   };
 
@@ -234,7 +410,7 @@ const Preview = () => {
     
     const clipInfo = getClipAtGlobalTime(newTime);
     if (clipInfo && videoRef.current) {
-      const targetTime = clipInfo.clip.start + clipInfo.localTime;
+      const targetTime = getVideoTimeForClip(clipInfo.clip, clipInfo.localTime);
       videoRef.current.currentTime = targetTime;
       setActiveClip(clipInfo.clip.id);
     }
@@ -248,39 +424,10 @@ const Preview = () => {
     isSeeking.current = false;
     const clipInfo = getClipAtGlobalTime(globalCurrentTime);
     if (clipInfo && videoRef.current) {
-      videoRef.current.currentTime = clipInfo.clip.start + clipInfo.localTime;
+      videoRef.current.currentTime = getVideoTimeForClip(clipInfo.clip, clipInfo.localTime);
       lastVideoTimeUpdate.current = globalCurrentTime;
     }
   };
-
-  useEffect(() => {
-    if (clips.length === 0) {
-      setHasVideo(false);
-      return;
-    }
-    
-    setHasVideo(true);
-    
-    const clipInfo = getCurrentClip();
-    if (clipInfo) {
-      if (clipInfo.clip.path !== lastPathRef.current) {
-        switchToClip(clipInfo.index, clipInfo.localTime);
-      }
-    } else {
-      switchToClip(0, 0);
-    }
-  }, [clips.length]);
-
-  useEffect(() => {
-    if (clips.length > 0 && activeClip && lastPathRef.current === null) {
-      const index = clips.findIndex(c => c.id === activeClipId);
-      if (index >= 0) {
-        switchToClip(index, 0);
-      }
-    }
-  }, [activeClipId, clips.length]);
-
-  const displayClip = getCurrentClip()?.clip || activeClip;
 
   if (!displayClip || clips.length === 0) {
     return (
@@ -319,7 +466,6 @@ const Preview = () => {
       <div className="flex-1 flex items-center justify-center bg-bg-primary relative overflow-hidden">
         <video
           ref={videoRef}
-          src={convertFileSrc(displayClip.path)}
           className="max-h-full max-w-full shadow-2xl"
           onTimeUpdate={handleTimeUpdate}
           onEnded={() => {
@@ -330,6 +476,12 @@ const Preview = () => {
           preload="auto"
           muted={false}
         />
+        
+        {displayClip.isReversed && (
+          <div className="absolute top-2 right-2 bg-red-600/80 backdrop-blur-sm rounded px-2 py-1 text-xs text-white font-bold">
+            {t('timeline.reverse')}: ON
+          </div>
+        )}
         
         {clips.length > 1 && (
           <div className="absolute top-2 left-2 bg-black/60 backdrop-blur-sm rounded px-2 py-1 text-xs text-white">
